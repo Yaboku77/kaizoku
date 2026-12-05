@@ -15,6 +15,7 @@ export function PlayerProvider({ children }) {
     speed: 1, quality: 'auto', subtitles: true,
     autoPlay: false, autoNext: true, autoSkip: false,
     ambientMode: false, miniplayer: true, audioBoost: 100, hideAdult: true,
+    preferredServer: null,
   });
 
   // We need the user uid for cloud saves — read from AuthContext lazily to avoid circular deps

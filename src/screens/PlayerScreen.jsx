@@ -52,6 +52,17 @@ const PREFERRED_SERVERS = ['HD-2', 'MegaPlay', 'Vidstream', 'VidPlay', 'HD-1', '
 // Also check these substrings to match partial server names (case-insensitive)
 const PREFERRED_SERVER_PATTERNS = ['hd-2', 'megaplay', 'vidstream', 'vidplay', 'hd-1', 'vidcloud', 'kiwi'];
 
+// Check if saved progress represents a completed episode so going back starts from the beginning
+const isProgressCompleted = (progress, duration) => {
+  if (!progress || progress <= 0) return false;
+  if (!duration || duration <= 0) return false;
+  return (duration - progress <= 5) || (progress / duration >= 0.99);
+};
+
+// Prefetch next episode stream link 7 minutes before the current episode ends
+const PREFETCH_LEAD_SECONDS = 7 * 60;
+const PREFETCH_TTL_MS = 15 * 60 * 1000;
+
 // ─── Episode Card (matches web EpisodeCard) ──────────────────────────────────
 function EpisodeCard({ ep, isActive, coverImage, onPress }) {
   const epNum = ep.absolute_episode_number || ep.episode_number;
@@ -237,12 +248,11 @@ const PlayerScreenInner = () => {
   const [episodes, setEpisodes] = useState(passedEpisodes || []);
 
   const fallbackAttemptedRef = useRef(null);
+  const prevAnimeKeyRef = useRef(`${data.animeId || ''}:${data.episodeIndex || 0}`);
 
   useEffect(() => {
-    setCurrentEpIdx(data.episodeIndex || 0);
     setEpisodes(data.episodes || []);
-    fallbackAttemptedRef.current = null;
-  }, [data.animeId, data.episodeIndex, data.episodes]);
+  }, [data.episodes]);
 
   useEffect(() => {
     if (animeId && fallbackAttemptedRef.current !== animeId && (!episodes || episodes.length === 0)) {
@@ -516,7 +526,7 @@ const PlayerScreenInner = () => {
   const durationRef = useRef(0);
   const lastSkippedTargetRef = useRef(0);
 
-  // Mutable refs for PiP / AppState closures — always read current values without stale closure
+  // Mutable refs for PiP / AppState / async closures — always read current values without stale closure
   const isPlayingRef = useRef(false);
   const isBufferingRef = useRef(false);
   const streamUrlRef = useRef(null);
@@ -525,6 +535,37 @@ const PlayerScreenInner = () => {
   const chosenRefererRef = useRef('');
   const chosenTracksRef = useRef([]);
   const refererBaseRef = useRef('https://anikoto.net/');
+  const animeIdRef = useRef(animeId);
+  animeIdRef.current = animeId;
+  const currentEpIdxRef = useRef(currentEpIdx);
+  currentEpIdxRef.current = currentEpIdx;
+  const episodesRef = useRef(episodes);
+  episodesRef.current = episodes;
+  const synonymsRef = useRef(synonyms);
+  synonymsRef.current = synonyms;
+  const userUidRef = useRef(user?.uid || null);
+  userUidRef.current = user?.uid || null;
+  const currentServerRef = useRef('');
+  const preferredServerRef = useRef(prefs?.preferredServer || null);
+  const playbackSpeedRef = useRef(1);
+  const subStyleRef = useRef({ fontSize: 4.5, bgOpacity: 0, blur: 0 });
+  const prefsAutoPlayRef = useRef(false);
+  prefsAutoPlayRef.current = !!prefs.autoPlay;
+  const autoPlayNextEpisodeRef = useRef(false);
+  const streamRequestIdRef = useRef(0);
+  const changeEpSeqRef = useRef(0);
+  const hasEndedCurrentEpRef = useRef(false);
+  const isControlsVisibleRef = useRef(true);
+  const lastTapRef = useRef(0);
+  const singleTapTimerRef = useRef(null);
+  const resolvedSlugRef = useRef(null);
+  const prefetchedEpisodeRef = useRef(null);
+  const prefetchInFlightRef = useRef(null);
+  const prefetchSeqRef = useRef(0);
+  const prefetchAttemptedKeyRef = useRef(null);
+  const usedPrefetchRef = useRef(false);
+  const prefetchFallbackRetriedRef = useRef(false);
+  const buildPlayerHTMLRef = useRef(null);
 
   // Progress bar animated scale for scrub dot
   const scrubDotScale = useRef(new Animated.Value(1)).current;
@@ -542,30 +583,112 @@ const PlayerScreenInner = () => {
   const longPressTimerRef = useRef(null);
 
   // Save current playback progress helper (local + cloud)
-  const saveCurrentProgress = useCallback((explicitTime = null, explicitDuration = null) => {
-    const t = explicitTime !== null ? explicitTime : (progressRef.current?.time || currentTime || 0);
-    const d = explicitDuration !== null ? explicitDuration : (progressRef.current?.duration || duration || 0);
-    if (t > 1 && animeId) {
-      updateProgress({ animeId, episodeIndex: currentEpIdx, progress: t, duration: d });
-      if (user?.uid) {
-        updateProgressInCloud(user.uid, animeId, currentEpIdx, t, d).catch(() => { });
+  const saveCurrentProgress = useCallback(async (explicitTime = null, explicitDuration = null) => {
+    if (explicitTime === null && hasEndedCurrentEpRef.current) return;
+    const aid = animeIdRef.current;
+    const epIdx = currentEpIdxRef.current;
+    const uid = userUidRef.current;
+    const t = explicitTime !== null ? explicitTime : (progressRef.current?.time ?? 0);
+    const d = explicitDuration !== null ? explicitDuration : (progressRef.current?.duration ?? 0);
+    if (t > 1 && aid) {
+      if (d > 0 && isProgressCompleted(t, d)) return;
+      await updateProgress({ animeId: aid, episodeIndex: epIdx, progress: t, duration: d });
+      if (uid) {
+        updateProgressInCloud(uid, aid, epIdx, t, d).catch(() => { });
       }
     }
-  }, [animeId, currentEpIdx, currentTime, duration, user?.uid]);
+  }, []);
+
+  const stopAndClearStream = useCallback(() => {
+    streamRequestIdRef.current += 1;
+    if (webviewRef.current) {
+      try {
+        webviewRef.current.injectJavaScript(`
+          try {
+            var v = document.getElementById('vid') || document.querySelector('video');
+            if (v) {
+              v.pause();
+              v.muted = true;
+              v.removeAttribute('src');
+              v.load();
+            }
+          } catch(e) {}
+          true;
+        `);
+        webviewRef.current.postMessage(JSON.stringify({ type: 'pause' }));
+      } catch (_) { }
+    }
+    setStreamUrl(null);
+    streamUrlRef.current = null;
+    setStreamData(null);
+    setIsStreamLoading(true);
+    isStreamLoadingRef.current = true;
+    setIsVideoLoading(true);
+    setIsPlaying(false);
+    isPlayingRef.current = false;
+    setIsBuffering(false);
+    isBufferingRef.current = false;
+    setIntroData(null);
+    setOutroData(null);
+    setShowSkip(false);
+    setBufferedTime(0);
+    setDuration(0);
+    setCurrentTime(0);
+    setScrubTime(0);
+    durationRef.current = 0;
+    progressRef.current = { time: 0, duration: 0 };
+    lastSkippedTargetRef.current = 0;
+    hasEndedCurrentEpRef.current = false;
+    chosenAllSourcesRef.current = [];
+    chosenTracksRef.current = [];
+    usedPrefetchRef.current = false;
+    prefetchFallbackRetriedRef.current = false;
+    setAvailableSubtitles([]);
+    setMediaStats(null);
+    setQualityLevels([{ height: 'Auto', index: -1 }]);
+    setCurrentQuality(-1);
+  }, []);
+
+  const invalidatePrefetch = useCallback(() => {
+    prefetchSeqRef.current += 1;
+    prefetchedEpisodeRef.current = null;
+    prefetchInFlightRef.current = null;
+    prefetchAttemptedKeyRef.current = null;
+  }, []);
+
+  // Reset player state when play() is invoked for a different anime or episode index
+  useEffect(() => {
+    const nextKey = `${data.animeId || ''}:${data.episodeIndex || 0}`;
+    if (prevAnimeKeyRef.current !== nextKey) {
+      saveCurrentProgress();
+      stopAndClearStream();
+      invalidatePrefetch();
+      if (prevAnimeKeyRef.current.split(':')[0] !== String(data.animeId || '')) {
+        fallbackAttemptedRef.current = null;
+        resolvedSlugRef.current = null;
+      }
+      prevAnimeKeyRef.current = nextKey;
+      setCurrentEpIdx(data.episodeIndex || 0);
+    }
+  }, [data.animeId, data.episodeIndex, saveCurrentProgress, stopAndClearStream, invalidatePrefetch]);
 
   // Load saved watch position from history on mount / episode change
   useEffect(() => {
     let isMounted = true;
     const loadSavedProgress = async () => {
+      progressRef.current = { time: 0, duration: 0 };
       try {
         const { getHistory } = require('../data/constants');
         const h = await getHistory();
-        const epIdx = data.episodeIndex !== undefined ? data.episodeIndex : currentEpIdx;
+        const epIdx = data.episodeIndex !== undefined ? data.episodeIndex : currentEpIdxRef.current;
         const existing = h.find(x => String(x.animeId) === String(data.animeId) && String(x.episodeIndex) === String(epIdx));
-        if (existing && existing.progress > 0 && isMounted) {
+        if (existing && existing.progress > 0 && !isProgressCompleted(existing.progress, existing.duration) && isMounted) {
           progressRef.current = { time: existing.progress, duration: existing.duration || 0 };
           setCurrentTime(existing.progress);
-          if (existing.duration) setDuration(existing.duration);
+          if (existing.duration) {
+            setDuration(existing.duration);
+            durationRef.current = existing.duration;
+          }
         }
       } catch (e) { }
     };
@@ -583,15 +706,20 @@ const PlayerScreenInner = () => {
 
   const showControls = () => {
     setIsControlsVisible(true);
+    isControlsVisibleRef.current = true;
     if (controlsHideTimeout.current) clearTimeout(controlsHideTimeout.current);
     if (isPlayingRef.current) {
-      controlsHideTimeout.current = setTimeout(() => setIsControlsVisible(false), 2500);
+      controlsHideTimeout.current = setTimeout(() => {
+        setIsControlsVisible(false);
+        isControlsVisibleRef.current = false;
+      }, 2500);
     }
   };
 
   const hideControls = () => {
     if (controlsHideTimeout.current) clearTimeout(controlsHideTimeout.current);
     setIsControlsVisible(false);
+    isControlsVisibleRef.current = false;
   };
 
   const togglePlayPause = (forceState) => {
@@ -599,18 +727,22 @@ const PlayerScreenInner = () => {
       if (forceState === true) {
         webviewRef.current.postMessage(JSON.stringify({ type: 'play' }));
         setIsPlaying(true);
+        isPlayingRef.current = true;
       } else if (forceState === false) {
         webviewRef.current.postMessage(JSON.stringify({ type: 'pause' }));
         setIsPlaying(false);
+        isPlayingRef.current = false;
         saveCurrentProgress();
       } else {
-        if (isPlaying) {
+        if (isPlayingRef.current) {
           webviewRef.current.postMessage(JSON.stringify({ type: 'pause' }));
           setIsPlaying(false);
+          isPlayingRef.current = false;
           saveCurrentProgress();
         } else {
           webviewRef.current.postMessage(JSON.stringify({ type: 'play' }));
           setIsPlaying(true);
+          isPlayingRef.current = true;
         }
       }
     }
@@ -772,23 +904,26 @@ const PlayerScreenInner = () => {
             ]).start();
           }
           // Tap / Double Tap
-          if (!isLockedRef.current && now - (webviewRef.current?._lastTap || 0) < DOUBLE_PRESS_DELAY) {
-            if (webviewRef.current?._singleTapTimer) clearTimeout(webviewRef.current._singleTapTimer);
+          if (!isLockedRef.current && now - lastTapRef.current < DOUBLE_PRESS_DELAY) {
+            if (singleTapTimerRef.current) {
+              clearTimeout(singleTapTimerRef.current);
+              singleTapTimerRef.current = null;
+            }
             const { locationX } = evt.nativeEvent;
             const { width } = Dimensions.get('window');
             if (locationX > width / 2) handleProgressiveSkip(10);
             else handleProgressiveSkip(-10);
-            if (webviewRef.current) webviewRef.current._lastTap = now;
+            lastTapRef.current = now;
           } else {
-            if (webviewRef.current) {
-              webviewRef.current._lastTap = now;
-              webviewRef.current._singleTapTimer = setTimeout(() => {
-                setIsControlsVisible(v => {
-                  if (!v) showControls();
-                  return !v;
-                });
-              }, DOUBLE_PRESS_DELAY);
-            }
+            lastTapRef.current = now;
+            if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+            singleTapTimerRef.current = setTimeout(() => {
+              if (isControlsVisibleRef.current) {
+                hideControls();
+              } else {
+                showControls();
+              }
+            }, DOUBLE_PRESS_DELAY);
           }
         }
       },
@@ -1284,7 +1419,10 @@ const PlayerScreenInner = () => {
   // Settings state — mirrors React app CustomVideoPlayer
   const [streamData, setStreamData] = useState(null);
   const [currentServer, setCurrentServer] = useState('');
+  currentServerRef.current = currentServer;
   const [playbackSpeed, setPlaybackSpeed] = useState(1);
+  playbackSpeedRef.current = playbackSpeed;
+  subStyleRef.current = { fontSize: subFontSize, bgOpacity: subBgOpacity, blur: subBlur };
   const [qualityLevels, setQualityLevels] = useState([{ height: 'Auto', index: -1 }]);
   const [currentQuality, setCurrentQuality] = useState(-1);
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -1343,7 +1481,7 @@ const PlayerScreenInner = () => {
   const pagedEps = sortedEpisodes.slice(episodePage * EPISODES_PER_PAGE, (episodePage + 1) * EPISODES_PER_PAGE);
   const playingTitle = currentEp?.name || (currentEp ? `Episode ${currentEp.absolute_episode_number || currentEp.episode_number}` : 'Episode 1');
 
-  // Load player prefs on mount, save history entry
+  // Load player prefs once on mount
   useEffect(() => {
     getPlayerPrefs().then(p => {
       if (p.speed && p.speed !== 1) setPlaybackSpeed(p.speed);
@@ -1352,25 +1490,48 @@ const PlayerScreenInner = () => {
         activeTypeRef.current = p.defaultType;
         prefsRef.current = { defaultType: p.defaultType, speed: p.speed || 1 };
       }
+      if (p.preferredServer) {
+        preferredServerRef.current = p.preferredServer;
+      }
       setPrefsLoaded(true);
     });
-    // Save initial history entry (local + cloud)
+  }, []);
+
+  // Sync preferredServer when cloud prefs load after sign-in
+  useEffect(() => {
+    if (prefs?.preferredServer && !preferredServerRef.current) {
+      preferredServerRef.current = prefs.preferredServer;
+    }
+  }, [prefs?.preferredServer]);
+
+  // Save history entry when animeId or episode changes
+  useEffect(() => {
+    if (!animeId) return;
+    const ep = episodesRef.current?.[currentEpIdx];
     const historyEntry = {
       animeId, animeTitle, coverImage, bannerImage,
       episodeIndex: currentEpIdx,
-      episodeTitle: episodes[currentEpIdx]?.name || `Episode ${currentEpIdx + 1}`,
-      totalEpisodes: episodes.length,
-      episodeImage: episodes[currentEpIdx]?._tvdbImage || (episodes[currentEpIdx]?.still_path ? `https://tmdb-proxy.bgtoons.workers.dev/t/p/original${episodes[currentEpIdx].still_path}` : null),
+      episodeTitle: ep?.name || `Episode ${currentEpIdx + 1}`,
+      totalEpisodes: episodesRef.current?.length || 0,
+      episodeImage: ep?._tvdbImage || (ep?.still_path ? `https://tmdb-proxy.bgtoons.workers.dev/t/p/original${ep.still_path}` : null),
     };
     saveToHistory(historyEntry);
     if (user?.uid) {
       saveHistoryToCloud(user.uid, historyEntry).catch(() => { });
     }
-    // On unmount, save final progress (local + cloud)
+  }, [animeId, currentEpIdx, user?.uid]);
+
+  // Save final progress and clear timers only on unmount
+  useEffect(() => {
     return () => {
+      if (controlsHideTimeout.current) clearTimeout(controlsHideTimeout.current);
+      if (singleTapTimerRef.current) clearTimeout(singleTapTimerRef.current);
+      if (skipTimeoutRef.current) clearTimeout(skipTimeoutRef.current);
+      if (longPressTimerRef.current) clearTimeout(longPressTimerRef.current);
+      invalidatePrefetch();
       saveCurrentProgress();
     };
-  }, [animeId, currentEpIdx, user?.uid, saveCurrentProgress]);
+  }, [saveCurrentProgress, invalidatePrefetch]);
 
   // Hardware back button
   const handleBackPress = () => {
@@ -1400,296 +1561,576 @@ const PlayerScreenInner = () => {
     return () => backHandler.remove();
   }, [isActive, isSettingsOpen, isMinimized, prefs.miniplayer, isInPip]);
 
+  // ── Shared stream resolution & 7-minute next-episode prefetcher ─────────────
+  const resolveAnimeSlug = useCallback(async (isCancelled) => {
+    const aid = animeIdRef.current;
+    if (
+      resolvedSlugRef.current &&
+      String(resolvedSlugRef.current.animeId) === String(aid) &&
+      resolvedSlugRef.current.animeTitle === animeTitle &&
+      resolvedSlugRef.current.slug
+    ) {
+      return resolvedSlugRef.current.slug;
+    }
+
+    console.log(`[DEBUG] Searching for animeTitle: ${animeTitle}`);
+    let searchData = await scrapeSearch(animeTitle);
+    if (isCancelled?.()) return null;
+
+    if (!searchData?.results?.length && animeTitle?.includes(':')) {
+      const shortTitle = animeTitle.split(':')[0].trim();
+      console.log(`[DEBUG] Fallback searching shortTitle: ${shortTitle}`);
+      searchData = await scrapeSearch(shortTitle);
+      if (isCancelled?.()) return null;
+    }
+
+    if (!searchData?.results?.length && animeTitle?.match(/Season \d+/i)) {
+      const noSeason = animeTitle.replace(/Season \d+/i, '').replace(':', '').trim();
+      console.log(`[DEBUG] Fallback searching without season: ${noSeason}`);
+      searchData = await scrapeSearch(noSeason);
+      if (isCancelled?.()) return null;
+    }
+
+    if (!searchData?.results?.length && nativeTitle) {
+      console.log(`[DEBUG] Fallback searching nativeTitle: ${nativeTitle}`);
+      searchData = await scrapeSearch(nativeTitle);
+      if (isCancelled?.()) return null;
+    }
+
+    if (!searchData?.results?.length && synonymsRef.current?.length > 0) {
+      console.log(`[DEBUG] Fallback searching synonym: ${synonymsRef.current[0]}`);
+      searchData = await scrapeSearch(synonymsRef.current[0]);
+      if (isCancelled?.()) return null;
+    }
+
+    if (!searchData?.results?.length) {
+      console.log('[DEBUG] No search results from scrapeSearch for:', animeTitle);
+      return null;
+    }
+
+    const results = searchData.results;
+    console.log(`[DEBUG] Found ${results.length} search results. First match:`, results[0].slug);
+
+    const possibleTitles = [animeTitle, nativeTitle, ...(synonymsRef.current || [])].filter(Boolean).map(t => t.toLowerCase().trim());
+
+    let bestMatch = results[0];
+    let exactMatch = results.find(r => {
+      const rName = (r.title || r.name || '').toLowerCase().trim();
+      const rJname = (r.titleJp || '').toLowerCase().trim();
+      return possibleTitles.includes(rName) || possibleTitles.includes(rJname);
+    });
+
+    if (!exactMatch) {
+      exactMatch = results.find(r => {
+        const cleanName = (r.title || r.name || '').toLowerCase().replace(/\s*\([^)]*\)/g, '').trim();
+        const cleanJname = (r.titleJp || '').toLowerCase().replace(/\s*\([^)]*\)/g, '').trim();
+        return possibleTitles.includes(cleanName) || possibleTitles.includes(cleanJname);
+      });
+    }
+
+    if (!exactMatch) {
+      let highestScore = -1;
+      for (const r of results) {
+        const rName = (r.title || r.name || '').toLowerCase().trim();
+        const rJname = (r.titleJp || '').toLowerCase().trim();
+
+        for (const t of possibleTitles) {
+          if (rName.includes(t) || t.includes(rName) || rJname.includes(t) || t.includes(rJname)) {
+            let score = 1000 - Math.min(Math.abs(rName.length - t.length), Math.abs(rJname.length - t.length));
+            if (!t.includes('movie') && rName.includes('movie')) score -= 100;
+            if (!t.includes(' 0') && (rName.includes(' 0') || rName.endsWith(' 0'))) score -= 100;
+
+            if (score > highestScore) {
+              highestScore = score;
+              exactMatch = r;
+            }
+          }
+        }
+      }
+    }
+
+    if (exactMatch) bestMatch = exactMatch;
+    const slug = bestMatch.slug || bestMatch.id || null;
+    if (slug) {
+      resolvedSlugRef.current = { animeId: aid, animeTitle, slug };
+    }
+    return slug;
+  }, [animeTitle, nativeTitle]);
+
+  const pickSourceFromWatchData = (watchData, { isFinal, desiredServer, wantType: userPrefType }) => {
+    const validSources = watchData.sources.filter(s => s.m3u8 || s.url);
+    const sources = validSources.length > 0 ? validSources : watchData.sources;
+
+    const actuallyHasDub = watchData.episode?.hasDub || sources.some(s => s.type === 'dub');
+    let wantType = userPrefType;
+
+    if (wantType === 'dub' && !actuallyHasDub) {
+      if (!isFinal) return { wait: true };
+      wantType = 'sub';
+    }
+
+    const isValid = (s) => {
+      if (s.failed) return false;
+      if (!s.m3u8 && !s.url) return false;
+      if (wantType === 'dub' && s.type === 'dub') {
+        const subVer = sources.find(x => x.server === s.server && x.type === 'sub' && (x.m3u8 || x.url));
+        if (subVer && s.m3u8 && subVer.m3u8 && s.m3u8 === subVer.m3u8) return false;
+      }
+      return true;
+    };
+
+    let chosen = null;
+    if (desiredServer) {
+      const desiredLower = desiredServer.toLowerCase().trim();
+      chosen = sources.find(s => (s.server || '').toLowerCase().trim() === desiredLower && s.type === wantType && isValid(s) && s.m3u8)
+        || sources.find(s => (s.server || '').toLowerCase().trim() === desiredLower && s.type === wantType && isValid(s));
+
+      if (!chosen && !isFinal) {
+        const serverListLoaded = Array.isArray(watchData.servers) && watchData.servers.length > 0;
+        const serverExistsInList = serverListLoaded && watchData.servers.some(
+          srv => (srv.name || '').toLowerCase().trim() === desiredLower && (wantType !== 'dub' || srv.type === 'dub')
+        );
+        if (!serverListLoaded || serverExistsInList || desiredLower === 'kiwi stream') {
+          return { wait: true };
+        }
+      }
+    }
+
+    if (!chosen) {
+      for (const pat of PREFERRED_SERVER_PATTERNS) {
+        chosen = sources.find(s => s.server?.toLowerCase().includes(pat) && s.type === wantType && isValid(s) && s.m3u8);
+        if (chosen) break;
+      }
+      if (!chosen) {
+        for (const pat of PREFERRED_SERVER_PATTERNS) {
+          chosen = sources.find(s => s.server?.toLowerCase().includes(pat) && s.type === wantType && isValid(s));
+          if (chosen) break;
+        }
+      }
+    }
+
+    if (!chosen) {
+      chosen = sources.find(s => s.type === wantType && isValid(s) && s.m3u8) || sources.find(s => s.type === wantType && isValid(s));
+    }
+
+    if (!chosen) {
+      if (!isFinal) return { wait: true };
+      if (desiredServer) {
+        const desiredLower = desiredServer.toLowerCase().trim();
+        chosen = sources.find(s => (s.server || '').toLowerCase().trim() === desiredLower && isValid(s) && s.m3u8)
+          || sources.find(s => (s.server || '').toLowerCase().trim() === desiredLower && isValid(s));
+      }
+      if (!chosen) {
+        chosen = sources.find(s => isValid(s) && s.m3u8) || sources.find(s => isValid(s)) || null;
+      }
+    }
+
+    return { wait: false, chosen };
+  };
+
+  const extractSourceStream = async (chosen) => {
+    let streamSrc = chosen.m3u8;
+    if (!streamSrc && chosen.url && !chosen.url.includes('.m3u8')) {
+      const serverNameLower = (chosen.server || '').toLowerCase();
+      const isVidstreamLike = serverNameLower.includes('vidstream') || serverNameLower.includes('vidplay') || serverNameLower.includes('vid-');
+      let extracted = isVidstreamLike ? await extractVidstream(chosen.url, chosen.referer).catch(() => null) : null;
+      if (!extracted) {
+        extracted = await extractStreamUrl(chosen.url).catch(e => {
+          console.log('Local extractStreamUrl failed:', e);
+          return null;
+        });
+      }
+      if (extracted) {
+        streamSrc = extracted.m3u8;
+        chosen.m3u8 = extracted.m3u8;
+        if (extracted.referer) chosen.referer = extracted.referer;
+        if (extracted.tracks) chosen.tracks = extracted.tracks;
+        if (extracted.intro) chosen.intro = extracted.intro;
+        if (extracted.outro) chosen.outro = extracted.outro;
+        if (extracted.allSources) chosen.allSources = extracted.allSources;
+      } else {
+        const serverLower = (chosen.server || '').toLowerCase();
+        if (serverLower.includes('tryembed') || serverLower.includes('cinexstream') || serverLower.includes('nontongo')) {
+          streamSrc = chosen.url;
+        }
+      }
+    } else if (!streamSrc && chosen.url) {
+      const serverLower = (chosen.server || '').toLowerCase();
+      if (serverLower.includes('tryembed') || serverLower.includes('cinexstream') || serverLower.includes('nontongo')) {
+        streamSrc = chosen.url;
+      }
+    }
+
+    if (!streamSrc && chosen.m3u8) {
+      streamSrc = chosen.m3u8;
+    }
+
+    const isEmbed = Boolean(streamSrc && !streamSrc.includes('.m3u8') && !streamSrc.includes('.mp4'));
+    return { streamSrc: streamSrc || null, isEmbed };
+  };
+
+  const buildResolvedPayload = (watchData, chosen, streamSrc, isEmbed, userPrefType) => {
+    const tracks = chosen.tracks || [];
+    const intro = chosen.intro || null;
+    const outro = chosen.outro || null;
+    const allSources = chosen.allSources || [];
+    const referer = chosen.referer || '';
+    let refererBase = 'https://anikoto.net/';
+    try { if (referer) refererBase = new URL(referer).origin + '/'; } catch (e) { }
+
+    return {
+      watchData: { ...watchData, sources: [...watchData.sources] },
+      chosen,
+      server: chosen.server || '',
+      resolvedType: chosen.type === 'dub' ? 'dub' : 'sub',
+      userPrefType,
+      streamSrc,
+      isEmbed,
+      tracks,
+      intro,
+      outro,
+      allSources,
+      referer,
+      refererBase,
+    };
+  };
+
+  const runWatchPipeline = useCallback(async ({ slug, epNum, desiredServer, wantType, isCancelled, onWatchData, onResolved }) => {
+    let hasResolved = false;
+    let isExtracting = false;
+    let latestData = null;
+    let latestIsFinal = false;
+
+    const processData = async (watchData, isFinal = false) => {
+      if (isCancelled?.()) return;
+      if (!watchData) return;
+      latestData = watchData;
+      if (isFinal) latestIsFinal = true;
+
+      if (!watchData.sources?.length) return;
+
+      watchData.sources.sort((a, b) => {
+        const aIsAuto = a.quality === 'auto' || a.quality === 'default';
+        const bIsAuto = b.quality === 'auto' || b.quality === 'default';
+        if (aIsAuto && !bIsAuto) return -1;
+        if (!aIsAuto && bIsAuto) return 1;
+        return 0;
+      });
+
+      onWatchData?.({ ...watchData, sources: [...watchData.sources] });
+
+      if (hasResolved || isExtracting) return;
+
+      const { wait, chosen } = pickSourceFromWatchData(watchData, {
+        isFinal,
+        desiredServer,
+        wantType,
+      });
+      if (wait || !chosen) return;
+
+      let streamSrc = null;
+      let isEmbed = false;
+      isExtracting = true;
+      try {
+        const extracted = await extractSourceStream(chosen);
+        streamSrc = extracted.streamSrc;
+        isEmbed = extracted.isEmbed;
+      } catch (e) {
+        console.log('Extraction error in processData:', e);
+      } finally {
+        isExtracting = false;
+      }
+
+      if (isCancelled?.()) return;
+      if (!streamSrc && chosen.m3u8) {
+        streamSrc = chosen.m3u8;
+        isEmbed = Boolean(streamSrc && !streamSrc.includes('.m3u8') && !streamSrc.includes('.mp4'));
+      }
+
+      if (!streamSrc) {
+        if (!latestIsFinal) return;
+        console.log(`[DEBUG] Extraction failed for ${chosen.server}, trying fallback...`);
+        chosen.failed = true;
+        return processData(latestData || watchData, true);
+      }
+
+      hasResolved = true;
+      const payload = buildResolvedPayload(latestData || watchData, chosen, streamSrc, isEmbed, wantType);
+      onResolved(payload);
+    };
+
+    const finalData = await scrapeWatch(slug, String(epNum), processData, idMal);
+    if (isCancelled?.()) return false;
+    await processData(finalData, true);
+    return hasResolved;
+  }, [idMal]);
+
+  const applyResolvedStream = useCallback((resolved, { usedPrefetch = false } = {}) => {
+    const {
+      watchData,
+      server,
+      resolvedType,
+      userPrefType,
+      streamSrc,
+      isEmbed,
+      tracks,
+      intro,
+      outro,
+      allSources,
+      referer,
+      refererBase,
+    } = resolved;
+
+    if (watchData) {
+      setStreamData(watchData);
+    }
+
+    // KEEP user's selected preference in UI
+    setActiveType(userPrefType);
+    activeTypeRef.current = userPrefType;
+
+    if (userPrefType === 'dub' && resolvedType === 'sub') {
+      dubFailCountRef.current += 1;
+      if (dubFailCountRef.current >= 3) {
+        Alert.alert('Dub Not Available', 'Dub has not been available for the last few tries. We kept your preference on Dub, but are playing Sub instead.');
+        dubFailCountRef.current = 0;
+      }
+    } else if (resolvedType === 'dub') {
+      dubFailCountRef.current = 0;
+    }
+
+    currentServerRef.current = server;
+    setCurrentServer(server);
+
+    const rawInitialTime = progressRef.current?.time || 0;
+    const initialTime = isProgressCompleted(rawInitialTime, progressRef.current?.duration) ? 0 : rawInitialTime;
+    const shouldAutoPlay = autoPlayNextEpisodeRef.current || isPlayingRef.current || prefsAutoPlayRef.current;
+    autoPlayNextEpisodeRef.current = false;
+
+    chosenAllSourcesRef.current = allSources || [];
+    chosenRefererRef.current = referer || '';
+    chosenTracksRef.current = tracks || [];
+    refererBaseRef.current = refererBase || 'https://anikoto.net/';
+
+    setIntroData(intro || null);
+    setOutroData(outro || null);
+
+    console.log(`[DEBUG] Playing${usedPrefetch ? ' (prefetched)' : ''}: server=${server} type=${resolvedType} src=${streamSrc} referer=${referer} baseUrl=${refererBase} isEmbed=${isEmbed}`);
+    const nextStreamUrl = isEmbed
+      ? { uri: streamSrc }
+      : {
+          html: buildPlayerHTMLRef.current(
+            streamSrc,
+            referer || '',
+            tracks || [],
+            playbackSpeedRef.current,
+            initialTime,
+            subtitlesEnabledRef.current,
+            intro || null,
+            outro || null,
+            shouldAutoPlay,
+            subStyleRef.current
+          ),
+          baseUrl: refererBase,
+        };
+    usedPrefetchRef.current = usedPrefetch;
+    streamUrlRef.current = nextStreamUrl;
+    setStreamUrl(nextStreamUrl);
+    isStreamLoadingRef.current = false;
+    setIsStreamLoading(false);
+  }, []);
+
+  const isPrefetchEntryValid = (entry, { aid, epIdx, wantType, desiredServer }) => {
+    if (!entry) return false;
+    if (String(entry.animeId) !== String(aid)) return false;
+    if (entry.episodeIndex !== epIdx) return false;
+    if (entry.wantType !== wantType) return false;
+    if (Date.now() - entry.preparedAt > PREFETCH_TTL_MS) return false;
+    const prevDesired = (entry.desiredServer || '').toLowerCase().trim();
+    const nextDesired = (desiredServer || '').toLowerCase().trim();
+    return prevDesired === nextDesired;
+  };
+
+  const maybePrefetchNextEpisode = useCallback((targetEpIdx) => {
+    const aid = animeIdRef.current;
+    if (!aid) return;
+    const totalEps = episodesRef.current?.length || 0;
+    if (targetEpIdx < 0 || targetEpIdx >= totalEps) return;
+
+    const wantType = prefsRef.current.defaultType || activeTypeRef.current || 'sub';
+    const desiredServer = preferredServerRef.current || currentServerRef.current || '';
+    const prefetchKey = `${aid}:${targetEpIdx}:${wantType}:${desiredServer.toLowerCase().trim()}`;
+
+    if (isPrefetchEntryValid(prefetchedEpisodeRef.current, { aid, epIdx: targetEpIdx, wantType, desiredServer })) {
+      return;
+    }
+    if (prefetchInFlightRef.current && prefetchInFlightRef.current.key === prefetchKey) {
+      return;
+    }
+    if (prefetchAttemptedKeyRef.current === prefetchKey) {
+      return;
+    }
+
+    prefetchAttemptedKeyRef.current = prefetchKey;
+    const seq = ++prefetchSeqRef.current;
+    const isCancelled = () => seq !== prefetchSeqRef.current || String(animeIdRef.current) !== String(aid);
+
+    console.log(`[PREFETCH] Preloading Episode ${targetEpIdx + 1} (server=${desiredServer || 'auto'}, type=${wantType})`);
+
+    const promise = (async () => {
+      try {
+        const slug = await resolveAnimeSlug(isCancelled);
+        if (!slug || isCancelled()) return null;
+
+        let resolvedPayload = null;
+        await runWatchPipeline({
+          slug,
+          epNum: targetEpIdx + 1,
+          desiredServer,
+          wantType,
+          isCancelled,
+          onWatchData: null,
+          onResolved: (payload) => {
+            resolvedPayload = payload;
+          },
+        });
+
+        if (isCancelled() || !resolvedPayload) return null;
+
+        const entry = {
+          ...resolvedPayload,
+          animeId: aid,
+          episodeIndex: targetEpIdx,
+          wantType,
+          desiredServer,
+          preparedAt: Date.now(),
+        };
+        prefetchedEpisodeRef.current = entry;
+        console.log(`[PREFETCH] Ready Episode ${targetEpIdx + 1} (server=${entry.server}, isEmbed=${entry.isEmbed})`);
+        return entry;
+      } catch (err) {
+        console.log('[PREFETCH] Error preloading next episode:', err?.message || err);
+        return null;
+      } finally {
+        if (prefetchInFlightRef.current?.seq === seq) {
+          prefetchInFlightRef.current = null;
+        }
+      }
+    })();
+
+    prefetchInFlightRef.current = {
+      seq,
+      key: prefetchKey,
+      animeId: aid,
+      episodeIndex: targetEpIdx,
+      wantType,
+      desiredServer,
+      promise,
+    };
+  }, [resolveAnimeSlug, runWatchPipeline]);
+
   // ── Fetch stream by scraping anikoto.net directly (no external API needed) ──
-  // Flow: scrapeSearch → scrapeWatch → extractStreamUrl → m3u8 URL + referer
-  //       HLS.js custom loader injects Referer header on every segment request
-  const fetchStream = useCallback(async (forceType = null) => {
+  // Flow: resolveAnimeSlug → scrapeWatch → extractStreamUrl → m3u8 URL + referer
+  //       Reuses next-episode link prepared in background when available
+  const fetchStream = useCallback(async (forceType = null, options = {}) => {
+    const validForceType = typeof forceType === 'string' ? forceType : null;
+    const reqId = ++streamRequestIdRef.current;
+    const isCancelled = () => reqId !== streamRequestIdRef.current;
+
     setIsStreamLoading(true);
+    isStreamLoadingRef.current = true;
     setStreamUrl(null);
+    streamUrlRef.current = null;
     setIsVideoLoading(true);
     setQualityLevels([{ height: 'Auto', index: -1 }]);
     setCurrentQuality(-1);
+
+    const aid = animeIdRef.current;
+    const wantType = validForceType || prefsRef.current.defaultType || 'sub';
+    const desiredServer = preferredServerRef.current || currentServerRef.current || '';
+
     try {
-      // 1. Search for the anime
-      console.log(`[DEBUG] Searching for animeTitle: ${animeTitle}`);
-      let searchData = await scrapeSearch(animeTitle);
+      if (options?.bypassPrefetch) {
+        invalidatePrefetch();
+      } else {
+        // Use prepared next-episode link immediately if it matches current episode & preferences
+        if (isPrefetchEntryValid(prefetchedEpisodeRef.current, { aid, epIdx: currentEpIdx, wantType, desiredServer })) {
+          const prepared = prefetchedEpisodeRef.current;
+          prefetchedEpisodeRef.current = null;
+          prefetchAttemptedKeyRef.current = null;
+          applyResolvedStream(prepared, { usedPrefetch: true });
+          return;
+        }
 
-      if (!searchData?.results?.length && animeTitle?.includes(':')) {
-        const shortTitle = animeTitle.split(':')[0].trim();
-        console.log(`[DEBUG] Fallback searching shortTitle: ${shortTitle}`);
-        searchData = await scrapeSearch(shortTitle);
+        // If background preload for this episode is still in-flight, await it rather than restarting
+        const inFlight = prefetchInFlightRef.current;
+        if (
+          inFlight &&
+          String(inFlight.animeId) === String(aid) &&
+          inFlight.episodeIndex === currentEpIdx &&
+          inFlight.wantType === wantType &&
+          (inFlight.desiredServer || '').toLowerCase().trim() === desiredServer.toLowerCase().trim()
+        ) {
+          const prepared = await inFlight.promise;
+          if (isCancelled()) return;
+          if (isPrefetchEntryValid(prepared, { aid, epIdx: currentEpIdx, wantType, desiredServer })) {
+            prefetchedEpisodeRef.current = null;
+            prefetchAttemptedKeyRef.current = null;
+            applyResolvedStream(prepared, { usedPrefetch: true });
+            return;
+          }
+        } else if (inFlight) {
+          invalidatePrefetch();
+        }
       }
 
-      if (!searchData?.results?.length && animeTitle.match(/Season \d+/i)) {
-        const noSeason = animeTitle.replace(/Season \d+/i, '').replace(':', '').trim();
-        console.log(`[DEBUG] Fallback searching without season: ${noSeason}`);
-        searchData = await scrapeSearch(noSeason);
-      }
-
-      if (!searchData?.results?.length && nativeTitle) {
-        console.log(`[DEBUG] Fallback searching nativeTitle: ${nativeTitle}`);
-        searchData = await scrapeSearch(nativeTitle);
-      }
-
-      if (!searchData?.results?.length && synonyms?.length > 0) {
-        console.log(`[DEBUG] Fallback searching synonym: ${synonyms[0]}`);
-        searchData = await scrapeSearch(synonyms[0]);
-      }
-
-      if (!searchData?.results?.length) {
-        console.log('[DEBUG] No search results from scrapeSearch for:', animeTitle);
+      const slug = await resolveAnimeSlug(isCancelled);
+      if (isCancelled()) return;
+      if (!slug) {
+        setIsStreamLoading(false);
+        isStreamLoadingRef.current = false;
+        setIsVideoLoading(false);
         return;
       }
 
-      const results = searchData.results;
-      console.log(`[DEBUG] Found ${results.length} search results. First match:`, results[0].slug);
+      const epNum = currentEpIdx + 1;
+      console.log(`[DEBUG] Calling scrapeWatch for slug: ${slug}, epNum: ${epNum}`);
 
-      // API uses 'title' and 'titleJp' fields
-      const possibleTitles = [animeTitle, nativeTitle, ...synonyms].filter(Boolean).map(t => t.toLowerCase().trim());
-
-      // Find best match — check title and titleJp
-      let bestMatch = results[0];
-
-      // 1. Strict exact match first
-      let exactMatch = results.find(r => {
-        const rName = (r.title || r.name || '').toLowerCase().trim();
-        const rJname = (r.titleJp || '').toLowerCase().trim();
-        return possibleTitles.includes(rName) || possibleTitles.includes(rJname);
+      const hasStartedPlaying = await runWatchPipeline({
+        slug,
+        epNum,
+        desiredServer,
+        wantType,
+        isCancelled,
+        onWatchData: (dataSnapshot) => setStreamData(dataSnapshot),
+        onResolved: (payload) => applyResolvedStream(payload, { usedPrefetch: false }),
       });
 
-      // 2. Exact match after stripping tags like (TV), (Dub), etc.
-      if (!exactMatch) {
-        exactMatch = results.find(r => {
-          const cleanName = (r.title || r.name || '').toLowerCase().replace(/\s*\([^)]*\)/g, '').trim();
-          const cleanJname = (r.titleJp || '').toLowerCase().replace(/\s*\([^)]*\)/g, '').trim();
-          return possibleTitles.includes(cleanName) || possibleTitles.includes(cleanJname);
-        });
-      }
-
-      // 3. If no strict match, fallback to fuzzy match picking the one closest in length
-      //    (also penalizing the word 'movie' or '0' if not in our original titles)
-      if (!exactMatch) {
-        let highestScore = -1;
-        for (const r of results) {
-          const rName = (r.title || r.name || '').toLowerCase().trim();
-          const rJname = (r.titleJp || '').toLowerCase().trim();
-
-          for (const t of possibleTitles) {
-            if (rName.includes(t) || t.includes(rName) || rJname.includes(t) || t.includes(rJname)) {
-              let score = 1000 - Math.min(Math.abs(rName.length - t.length), Math.abs(rJname.length - t.length));
-              // Penalize results that add "movie" or " 0 " when the target title doesn't have it
-              if (!t.includes('movie') && rName.includes('movie')) score -= 100;
-              if (!t.includes(' 0') && (rName.includes(' 0') || rName.endsWith(' 0'))) score -= 100;
-
-              if (score > highestScore) {
-                highestScore = score;
-                exactMatch = r;
-              }
-            }
-          }
-        }
-      }
-
-      if (exactMatch) bestMatch = exactMatch;
-
-      const slug = bestMatch.slug || bestMatch.id;
-      const epNum = currentEpIdx + 1;
-
-      console.log(`[DEBUG] Calling scrapeWatch for slug: ${slug}, epNum: ${epNum}`);
-      let hasStartedPlaying = false;
-
-      const processData = async (data, isFinal = false) => {
-        if (!data || !data.sources?.length) return;
-
-        // Sort sources to prefer 'auto' quality so HLS sees all resolutions
-        data.sources.sort((a, b) => {
-          const aIsAuto = a.quality === 'auto' || a.quality === 'default';
-          const bIsAuto = b.quality === 'auto' || b.quality === 'default';
-          if (aIsAuto && !bIsAuto) return -1;
-          if (!aIsAuto && bIsAuto) return 1;
-          return 0;
-        });
-
-        setStreamData(data); // update UI with available servers
-
-        if (hasStartedPlaying) return;
-
-        // Since we are lazy loading backup servers, their m3u8 is null initially.
-        const validSources = data.sources.filter(s => s.m3u8 || s.url);
-        const sources = validSources.length > 0 ? validSources : data.sources;
-
-        const actuallyHasDub = data.episode?.hasDub || sources.some(s => s.type === 'dub');
-        const userPrefType = forceType || prefsRef.current.defaultType || 'sub';
-        let wantType = userPrefType;
-
-        if (wantType === 'dub' && !actuallyHasDub) {
-          if (!isFinal) return; // Wait for dub streams to possibly arrive
-          wantType = 'sub';
-        }
-
-        const isValid = (s) => {
-          if (s.failed) return false;
-          if (!s.m3u8 && !s.url) return false;
-          if (wantType === 'dub' && s.type === 'dub') {
-            const subVer = sources.find(x => x.server === s.server && x.type === 'sub' && (x.m3u8 || x.url));
-            if (subVer && s.m3u8 && subVer.m3u8 && s.m3u8 === subVer.m3u8) return false;
-          }
-          return true;
-        };
-
-        let chosen = null;
-        if (currentServer) {
-          chosen = sources.find(s => s.server === currentServer && s.type === wantType && isValid(s));
-        }
-        if (!chosen) {
-          // Match by pattern (case-insensitive substring) — prefer servers with m3u8 already extracted
-          for (const pat of PREFERRED_SERVER_PATTERNS) {
-            chosen = sources.find(s => s.server?.toLowerCase().includes(pat) && s.type === wantType && isValid(s) && s.m3u8);
-            if (chosen) break;
-          }
-          if (!chosen) {
-            // Fallback: match by pattern even without m3u8 (will be extracted on demand)
-            for (const pat of PREFERRED_SERVER_PATTERNS) {
-              chosen = sources.find(s => s.server?.toLowerCase().includes(pat) && s.type === wantType && isValid(s));
-              if (chosen) break;
-            }
-          }
-        }
-        if (!chosen) {
-          chosen = sources.find(s => s.type === wantType && isValid(s) && s.m3u8) || sources.find(s => s.type === wantType && isValid(s));
-        }
-        if (!chosen) {
-          chosen = sources.find(s => s.type === wantType && isValid(s) && s.m3u8) || sources.find(s => s.type === wantType && isValid(s));
-        }
-
-        if (!chosen) {
-          if (!isFinal) return; // Wait for our preferred type to arrive before falling back
-          chosen = sources.find(s => isValid(s) && s.m3u8) || sources.find(s => isValid(s)) || null;
-        }
-
-        if (chosen) {
-          const resolvedType = chosen.type === 'dub' ? 'dub' : 'sub';
-
-          let streamSrc = chosen.m3u8;
-          try {
-            if (!streamSrc && chosen.url && !chosen.url.includes('.m3u8')) {
-              const serverNameLower = (chosen.server || '').toLowerCase();
-              const isVidstreamLike = serverNameLower.includes('vidstream') || serverNameLower.includes('vidplay') || serverNameLower.includes('vid-');
-              let extracted = isVidstreamLike ? await extractVidstream(chosen.url, chosen.referer).catch(() => null) : null;
-              if (!extracted) {
-                extracted = await extractStreamUrl(chosen.url).catch(e => {
-                  console.log('Local extractStreamUrl failed:', e);
-                  return null;
-                });
-              }
-              if (extracted) {
-                streamSrc = extracted.m3u8;
-                chosen.m3u8 = extracted.m3u8;
-                if (extracted.referer) chosen.referer = extracted.referer;
-                if (extracted.tracks) chosen.tracks = extracted.tracks;
-                if (extracted.intro) chosen.intro = extracted.intro;
-                if (extracted.outro) chosen.outro = extracted.outro;
-                if (extracted.allSources) chosen.allSources = extracted.allSources;
-              } else {
-                const serverLower = (chosen.server || '').toLowerCase();
-                if (serverLower.includes('tryembed') || serverLower.includes('cinexstream') || serverLower.includes('nontongo')) {
-                  streamSrc = chosen.url;
-                }
-              }
-            } else if (!streamSrc && chosen.url) {
-              const serverLower = (chosen.server || '').toLowerCase();
-              if (serverLower.includes('tryembed') || serverLower.includes('cinexstream') || serverLower.includes('nontongo')) {
-                streamSrc = chosen.url;
-              }
-            }
-          } catch (e) {
-            console.log('Extraction error in processData:', e);
-          }
-
-          let isEmbed = false;
-          if (!streamSrc) {
-            if (!isFinal) return; // wait for background eagerTasks to finish and trigger another onPartial
-
-            // Extraction failed for this server, mark it as failed and try another
-            console.log(`[DEBUG] Extraction failed for ${chosen.server}, trying fallback...`);
-            chosen.failed = true;
-            return processData(data, isFinal);
-          } else if (!streamSrc.includes('.m3u8') && !streamSrc.includes('.mp4')) {
-            isEmbed = true;
-          }
-
-          hasStartedPlaying = true;
-
-          // KEEP user's selected preference in UI
-          setActiveType(userPrefType);
-          activeTypeRef.current = userPrefType;
-
-          if (userPrefType === 'dub' && resolvedType === 'sub') {
-            dubFailCountRef.current += 1;
-            if (dubFailCountRef.current >= 3) {
-              Alert.alert('Dub Not Available', 'Dub has not been available for the last few tries. We kept your preference on Dub, but are playing Sub instead.');
-              dubFailCountRef.current = 0; // reset after notifying
-            }
-          } else if (resolvedType === 'dub') {
-            dubFailCountRef.current = 0; // reset if successful
-          }
-
-          if (!currentServer || currentServer !== chosen.server) {
-            autoServerChangeRef.current = true;
-            setCurrentServer(chosen.server || '');
-          }
-
-          const tracks = chosen.tracks || [];
-          const intro = chosen.intro || null;
-          const outro = chosen.outro || null;
-          const initialTime = progressRef.current?.time || 0;
-          let refererBase = 'https://anikoto.net/';
-          try { if (chosen.referer) refererBase = new URL(chosen.referer).origin + '/'; } catch (e) { }
-          chosenAllSourcesRef.current = chosen.allSources || [];
-          chosenRefererRef.current = chosen.referer || '';
-          chosenTracksRef.current = tracks;
-          refererBaseRef.current = refererBase;
-
-          setIntroData(intro);
-          setOutroData(outro);
-
-          console.log(`[DEBUG] Playing: server=${chosen.server} type=${chosen.type} src=${streamSrc} referer=${chosen.referer} baseUrl=${refererBase} isEmbed=${isEmbed}`);
-          if (isEmbed) {
-            setStreamUrl({ uri: streamSrc });
-          } else {
-            setStreamUrl({ html: buildPlayerHTML(streamSrc, chosen.referer || '', tracks, playbackSpeed, initialTime, subtitlesEnabledRef.current, intro, outro, isPlayingRef.current || prefs.autoPlay, { fontSize: subFontSize, bgOpacity: subBgOpacity, blur: subBlur }), baseUrl: refererBase });
-          }
-          setIsStreamLoading(false);
-        }
-      };
-
-      const finalData = await scrapeWatch(slug, String(epNum), processData, idMal);
-      await processData(finalData, true);
+      if (isCancelled()) return;
 
       if (!hasStartedPlaying) {
         console.log('[DEBUG] No playable source found. All extraction failed.');
         setTimeout(() => {
+          if (isCancelled()) return;
+          isStreamLoadingRef.current = false;
           setIsStreamLoading(false);
           setIsVideoLoading(false);
         }, 4000);
       }
     } catch (e) {
+      if (isCancelled()) return;
       console.log('Stream fetch error:', e);
       setTimeout(() => {
+        if (isCancelled()) return;
+        isStreamLoadingRef.current = false;
         setIsStreamLoading(false);
         setIsVideoLoading(false);
       }, 4000);
     }
-  }, [animeTitle, currentEpIdx, nativeTitle, synonyms, currentServer, idMal]);
-
-  const autoServerChangeRef = useRef(false);
+  }, [animeId, animeTitle, currentEpIdx, nativeTitle, idMal, invalidatePrefetch, resolveAnimeSlug, runWatchPipeline, applyResolvedStream]);
 
   useEffect(() => {
     if (prefsLoaded) {
-      if (autoServerChangeRef.current) {
-        autoServerChangeRef.current = false;
-        return;
-      }
       fetchStream();
     }
   }, [fetchStream, prefsLoaded]);
@@ -1757,25 +2198,30 @@ function rn(t,p){
   try{window.ReactNativeWebView.postMessage(JSON.stringify({type:t,payload:p}));}catch(e){}
 }
 
-vid.addEventListener('play',function(){ rn('playbackState', {playing:true}); if('mediaSession' in navigator) navigator.mediaSession.playbackState='playing'; });
-vid.addEventListener('pause',function(){ rn('playbackState', {playing:false}); if('mediaSession' in navigator) navigator.mediaSession.playbackState='paused'; });
-vid.addEventListener('waiting',function(){ rn('buffering', true); });
-vid.addEventListener('playing',function(){ rn('buffering', false); });
-vid.addEventListener('seeked',function(){ rn('buffering', false); });
-vid.addEventListener('canplay',function(){ rn('buffering', false); });
-vid.addEventListener('ended',function(){ rn('ended', {}); });
-vid.addEventListener('error',function(){ rn('error', {}); });
-
-vid.addEventListener('timeupdate',function(){
+function emitTimeUpdate(){
   var d=vid.duration||0,t=vid.currentTime||0;
   var b=0; if(vid.buffered.length>0) b=vid.buffered.end(vid.buffered.length-1);
   var showSkip=false; var skipTarget=0; var skipText="";
   if(introData && t>=introData.start && t<=introData.end){ skipText="Skip Intro"; skipTarget=introData.end; showSkip=true; }
   else if(outroData && t>=outroData.start && t<=outroData.end){ skipText="Skip Outro"; skipTarget=outroData.end; showSkip=true; }
   rn('timeUpdate', {time:t, duration:d, buffered:b, showSkip:showSkip, skipTarget:skipTarget, skipText:skipText});
-});
+}
+
+vid.addEventListener('play',function(){ rn('playbackState', {playing:true}); if('mediaSession' in navigator) navigator.mediaSession.playbackState='playing'; });
+vid.addEventListener('pause',function(){ rn('playbackState', {playing:false}); if('mediaSession' in navigator) navigator.mediaSession.playbackState='paused'; });
+vid.addEventListener('waiting',function(){ rn('buffering', true); });
+vid.addEventListener('playing',function(){ rn('buffering', false); });
+vid.addEventListener('seeked',function(){ rn('buffering', false); _rnt.timeUpdate=0; emitTimeUpdate(); });
+vid.addEventListener('canplay',function(){ rn('buffering', false); });
+vid.addEventListener('ended',function(){ rn('ended', { time: vid.currentTime || 0, duration: vid.duration || 0 }); });
+vid.addEventListener('error',function(){ rn('buffering', false); rn('error', {}); });
+
+vid.addEventListener('timeupdate', emitTimeUpdate);
 vid.addEventListener('loadedmetadata',function(){
+  if(startTime>0 && vid.duration && startTime >= vid.duration - 3){ startTime=0; vid.currentTime=0; }
+  else if(startTime>0){ vid.currentTime=startTime; startTime=0; }
   rn('loaded', {duration:vid.duration});
+  rn('buffering', false);
 });
 setInterval(function() {
   if (hls && vid) {
@@ -1834,6 +2280,7 @@ if ('mediaSession' in navigator) {
 
 function loadSrc(url){
   if(hls){hls.destroy();hls=null;}
+  if(autoPlay) rn('buffering', true);
   if(window.Hls && Hls.isSupported()){
     function getLevels(){
       return hls.levels.map(function(l,i){
@@ -1871,7 +2318,8 @@ function loadSrc(url){
     hls.attachMedia(vid);
     hls.on(Hls.Events.MANIFEST_PARSED,function(){
       if(spd!==1)vid.playbackRate=spd;
-      if(startTime>0){vid.currentTime=startTime;startTime=0;}
+      if(startTime>0 && (!vid.duration || startTime < vid.duration - 3)){vid.currentTime=startTime;startTime=0;}
+      else if(startTime>0){startTime=0;}
       var levels=getLevels();
       rn('qualities',{levels:levels,count:levels.length});
       if(autoPlay) vid.play().catch(function(){});
@@ -1899,10 +2347,6 @@ function loadSrc(url){
     });
   } else if(vid.canPlayType('application/vnd.apple.mpegurl')){
     vid.src=url;
-    vid.addEventListener('loadedmetadata',function(){
-      if(spd!==1)vid.playbackRate=spd;
-      if(startTime>0){vid.currentTime=startTime;startTime=0;}
-    });
     if(autoPlay) vid.play().catch(function(){});
   } else {
     rn('error', {});
@@ -1930,6 +2374,7 @@ loadSrc(src);
 </body>
 </html>`;
   };
+  buildPlayerHTMLRef.current = buildPlayerHTML;
 
   const toggleSubtitles = (enabled, label = selectedSubtitleRef.current) => {
     setSubtitlesEnabled(enabled);
@@ -1944,21 +2389,25 @@ loadSrc(src);
 
   const toggleDub = async () => {
     if (!streamData) return;
-    const actuallyHasDub = streamData?.episode?.hasDub || streamData?.sources?.some(s => s.type === 'dub');
+    const sources = streamData.sources || [];
+    const actuallyHasDub = streamData?.episode?.hasDub || sources.some(s => s.type === 'dub');
 
     const newType = activeType === 'sub' ? 'dub' : 'sub';
     setActiveType(newType);
     activeTypeRef.current = newType;
     updatePrefs({ defaultType: newType });
+    invalidatePrefetch();
 
     if (newType === 'dub' && !actuallyHasDub) {
       Alert.alert('Preference Saved', 'Dub is not available for this episode, but we will try to play dub for future episodes. Playing sub for now.');
       return;
     }
 
+    const desiredServer = preferredServerRef.current || currentServerRef.current;
     let chosen = null;
-    if (currentServer) {
-      chosen = sources.find(s => s.server === currentServer && s.type === newType);
+    if (desiredServer) {
+      const desiredLower = desiredServer.toLowerCase().trim();
+      chosen = sources.find(s => (s.server || '').toLowerCase().trim() === desiredLower && s.type === newType);
     }
     if (!chosen) {
       for (const pref of PREFERRED_SERVERS) {
@@ -1971,6 +2420,7 @@ loadSrc(src);
     }
 
     if (chosen) {
+      currentServerRef.current = chosen.server || '';
       setCurrentServer(chosen.server || '');
       setIsVideoLoading(true);
 
@@ -2011,7 +2461,8 @@ loadSrc(src);
       const tracks = chosen.tracks || [];
       const intro = chosen.intro || null;
       const outro = chosen.outro || null;
-      const initialTime = progressRef.current?.time || 0;
+      const rawInitialTime = progressRef.current?.time || 0;
+      const initialTime = isProgressCompleted(rawInitialTime, progressRef.current?.duration) ? 0 : rawInitialTime;
       let refererBase = 'https://anikoto.net/';
       try { if (chosen.referer) refererBase = new URL(chosen.referer).origin + '/'; } catch (e) { }
 
@@ -2023,14 +2474,17 @@ loadSrc(src);
       setIntroData(intro);
       setOutroData(outro);
 
-      setStreamUrl({ html: buildPlayerHTML(streamSrc, chosen.referer || '', tracks, playbackSpeed, initialTime, subtitlesEnabledRef.current, intro, outro, isPlayingRef.current || prefs.autoPlay, { fontSize: subFontSize, bgOpacity: subBgOpacity, blur: subBlur }), baseUrl: refererBase });
+      const nextStream = { html: buildPlayerHTML(streamSrc, chosen.referer || '', tracks, playbackSpeedRef.current, initialTime, subtitlesEnabledRef.current, intro, outro, isPlayingRef.current || prefs.autoPlay, subStyleRef.current), baseUrl: refererBase };
+      streamUrlRef.current = nextStream;
+      setStreamUrl(nextStream);
     }
   };
 
   const handleServerChange = async (serverName, serverType = null) => {
     if (!streamData?.sources) return;
     const wantType = serverType || activeTypeRef.current;
-    const chosen = streamData.sources.find(s => s.server === serverName && s.type === wantType)
+    const chosen = streamData.sources.find(s => s.server === serverName && s.type === wantType && !s.failed)
+      || streamData.sources.find(s => s.server === serverName && s.type === wantType)
       || streamData.sources.find(s => s.server === serverName)
       || null;
     if (!chosen) return;
@@ -2042,7 +2496,11 @@ loadSrc(src);
       activeTypeRef.current = resolvedType;
     }
 
+    currentServerRef.current = serverName;
+    preferredServerRef.current = serverName;
     setCurrentServer(serverName);
+    updatePrefs({ preferredServer: serverName });
+    invalidatePrefetch();
     setActiveMenu('main');
     setIsVideoLoading(true);
 
@@ -2076,6 +2534,8 @@ loadSrc(src);
 
     if (!streamSrc || (!streamSrc.includes('.m3u8') && !streamSrc.includes('.mp4'))) {
       setIsVideoLoading(false);
+      setIsBuffering(false);
+      isBufferingRef.current = false;
       Alert.alert('Playback Error', 'Failed to extract stream for this server.');
       return;
     }
@@ -2083,7 +2543,8 @@ loadSrc(src);
     const tracks = chosen.tracks || [];
     const intro = chosen.intro || null;
     const outro = chosen.outro || null;
-    const initialTime = progressRef.current?.time || 0;
+    const rawInitialTime = progressRef.current?.time || 0;
+    const initialTime = isProgressCompleted(rawInitialTime, progressRef.current?.duration) ? 0 : rawInitialTime;
     let refererBase = 'https://anikoto.net/';
     try { if (chosen.referer) refererBase = new URL(chosen.referer).origin + '/'; } catch (e) { }
 
@@ -2095,8 +2556,10 @@ loadSrc(src);
     setIntroData(intro);
     setOutroData(outro);
 
-    const playerHTML = buildPlayerHTML(streamSrc, chosen.referer || '', tracks, playbackSpeed, initialTime, subtitlesEnabledRef.current, intro, outro, isPlayingRef.current || prefs.autoPlay, { fontSize: subFontSize, bgOpacity: subBgOpacity, blur: subBlur });
-    setStreamUrl({ html: playerHTML, baseUrl: refererBase });
+    const playerHTML = buildPlayerHTML(streamSrc, chosen.referer || '', tracks, playbackSpeedRef.current, initialTime, subtitlesEnabledRef.current, intro, outro, isPlayingRef.current || prefs.autoPlay, subStyleRef.current);
+    const nextStream = { html: playerHTML, baseUrl: refererBase };
+    streamUrlRef.current = nextStream;
+    setStreamUrl(nextStream);
   };
 
   // Change playback speed via postMessage into WebView
@@ -2130,38 +2593,80 @@ loadSrc(src);
     }
   }, [prefs.audioBoost]);
 
-  const changeEpisode = async (idx, server, type) => {
-    saveCurrentProgress();
-    setIsVideoLoading(true);
-    setIsStreamLoading(true);
-    setDuration(0);
-    setCurrentTime(0);
-    durationRef.current = 0;
+  const changeEpisode = async (idx, server = null, type = null, options = {}) => {
+    const changeSeq = ++changeEpSeqRef.current;
+    const shouldAutoPlay = Boolean(options?.fromEnded || isPlayingRef.current || prefs.autoPlay);
+    const prevEpIdx = currentEpIdxRef.current;
+    const prevAid = animeIdRef.current;
+    const prevProgress = { ...progressRef.current };
+    const prevWasEnded = hasEndedCurrentEpRef.current;
 
-    try {
-      const { getHistory } = require('../data/constants');
-      const h = await getHistory();
-      const existing = h.find(x => String(x.animeId) === String(animeId) && String(x.episodeIndex) === String(idx));
-      if (existing && existing.progress > 0) {
-        progressRef.current = { time: existing.progress, duration: existing.duration || 0 };
-        setCurrentTime(existing.progress);
-        if (existing.duration) setDuration(existing.duration);
-      } else {
-        progressRef.current = { time: 0, duration: 0 };
-      }
-    } catch (e) {
-      progressRef.current = { time: 0, duration: 0 };
+    // Immediately stop old video and clear stream so previous episode never keeps playing while loading
+    stopAndClearStream();
+    autoPlayNextEpisodeRef.current = shouldAutoPlay;
+
+    if (server) {
+      currentServerRef.current = server;
+      preferredServerRef.current = server;
+      setCurrentServer(server);
+      updatePrefs({ preferredServer: server });
+      invalidatePrefetch();
     }
-
-    lastSkippedTargetRef.current = 0;
-
-    setCurrentEpIdx(idx);
-    if (server) setCurrentServer(server);
     if (type) {
       setActiveType(type);
       activeTypeRef.current = type;
       updatePrefs({ defaultType: type });
+      invalidatePrefetch();
     }
+
+    showControls();
+
+    try {
+      if (options?.fromEnded && prevAid) {
+        await updateProgress({
+          animeId: prevAid,
+          episodeIndex: options.completedEpIdx ?? prevEpIdx,
+          progress: 0,
+          duration: options.completedDur || prevProgress.duration || 0,
+        });
+      } else if (!options?.skipSaveProgress && !prevWasEnded && prevAid && prevProgress.time > 1 && !isProgressCompleted(prevProgress.time, prevProgress.duration)) {
+        await updateProgress({
+          animeId: prevAid,
+          episodeIndex: prevEpIdx,
+          progress: prevProgress.time,
+          duration: prevProgress.duration || 0,
+        });
+        if (userUidRef.current) {
+          updateProgressInCloud(userUidRef.current, prevAid, prevEpIdx, prevProgress.time, prevProgress.duration || 0).catch(() => { });
+        }
+      }
+
+      const { getHistory } = require('../data/constants');
+      const h = await getHistory();
+      if (changeSeq !== changeEpSeqRef.current) return;
+
+      const existing = h.find(x => String(x.animeId) === String(prevAid) && String(x.episodeIndex) === String(idx));
+      if (existing && existing.progress > 0 && !isProgressCompleted(existing.progress, existing.duration)) {
+        progressRef.current = { time: existing.progress, duration: existing.duration || 0 };
+        setCurrentTime(existing.progress);
+        if (existing.duration) {
+          setDuration(existing.duration);
+          durationRef.current = existing.duration;
+        }
+      } else {
+        progressRef.current = { time: 0, duration: 0 };
+        setCurrentTime(0);
+        setDuration(0);
+        durationRef.current = 0;
+      }
+    } catch (e) {
+      if (changeSeq !== changeEpSeqRef.current) return;
+      progressRef.current = { time: 0, duration: 0 };
+    }
+
+    if (changeSeq !== changeEpSeqRef.current) return;
+    lastSkippedTargetRef.current = 0;
+    setCurrentEpIdx(idx);
   };
 
   const handleReaction = async (reactionType) => {
@@ -2539,6 +3044,7 @@ loadSrc(src);
           {streamUrl ? (
             <View style={{ flex: 1, backgroundColor: '#000' }}>
               <WebView
+                key={`wv-${animeId}-${currentEpIdx}`}
                 ref={webviewRef}
                 source={streamUrl}
                 style={{ flex: 1, backgroundColor: '#000' }}
@@ -2650,8 +3156,12 @@ loadSrc(src);
                       }
 
                       // Switch from iframe embed to native HLS player using the extracted url
-                      const newHtml = buildPlayerHTML(finalM3u8, streamUrl.uri, chosenTracksRef.current, playbackSpeed, progressRef.current?.time || 0, subtitlesEnabledRef.current, introData, outroData, isPlayingRef.current || prefs.autoPlay, { fontSize: subFontSize, bgOpacity: subBgOpacity, blur: subBlur });
-                      setStreamUrl({ html: newHtml, baseUrl: streamUrl.uri });
+                      const rawTime = progressRef.current?.time || 0;
+                      const resumeTime = isProgressCompleted(rawTime, progressRef.current?.duration) ? 0 : rawTime;
+                      const newHtml = buildPlayerHTML(finalM3u8, streamUrl.uri, chosenTracksRef.current, playbackSpeedRef.current, resumeTime, subtitlesEnabledRef.current, introData, outroData, isPlayingRef.current || prefs.autoPlay, subStyleRef.current);
+                      const nextStream = { html: newHtml, baseUrl: streamUrl.uri };
+                      streamUrlRef.current = nextStream;
+                      setStreamUrl(nextStream);
                     } else if (msg.type === 'openSettings') {
                       setActiveMenu('main');
                       setIsSettingsOpen(true);
@@ -2664,28 +3174,54 @@ loadSrc(src);
                     } else if (msg.type === 'toggleFullscreen') {
                       toggleFullscreenState();
                     } else if (msg.type === 'ended') {
-                      if (prefs.autoNext && currentEpIdx + 1 < episodes.length) {
-                        changeEpisode(currentEpIdx + 1);
+                      if (hasEndedCurrentEpRef.current) return;
+                      hasEndedCurrentEpRef.current = true;
+                      const completedEpIdx = currentEpIdxRef.current;
+                      const completedDur = msg.payload?.duration || durationRef.current || progressRef.current?.duration || 0;
+                      const epCount = episodesRef.current?.length || 0;
+                      progressRef.current = { time: 0, duration: 0 };
+                      setCurrentTime(0);
+                      setScrubTime(0);
+
+                      if (prefs.autoNext && completedEpIdx + 1 < epCount) {
+                        changeEpisode(completedEpIdx + 1, null, null, {
+                          fromEnded: true,
+                          completedEpIdx,
+                          completedDur,
+                        });
+                      } else if (animeIdRef.current) {
+                        updateProgress({
+                          animeId: animeIdRef.current,
+                          episodeIndex: completedEpIdx,
+                          progress: 0,
+                          duration: completedDur,
+                        });
+                        if (userUidRef.current) {
+                          updateProgressInCloud(userUidRef.current, animeIdRef.current, completedEpIdx, 0, completedDur).catch(() => { });
+                        }
                       }
                       // Keep orientation unchanged when episode ends
                     } else if (msg.type === 'nextEpisode') {
-                      if (currentEpIdx + 1 < episodes.length) {
-                        changeEpisode(currentEpIdx + 1);
+                      const epIdx = currentEpIdxRef.current;
+                      if (epIdx + 1 < (episodesRef.current?.length || 0)) {
+                        changeEpisode(epIdx + 1);
                       }
                     } else if (msg.type === 'prevEpisode') {
-                      if (currentEpIdx > 0) {
-                        changeEpisode(currentEpIdx - 1);
+                      const epIdx = currentEpIdxRef.current;
+                      if (epIdx > 0) {
+                        changeEpisode(epIdx - 1);
                       }
                     } else if (msg.type === 'playbackState') {
                       setIsPlaying(msg.payload.playing);
                       isPlayingRef.current = msg.payload.playing;
                       if (!msg.payload.playing) {
                         saveCurrentProgress();
-                      } else if (isControlsVisible) {
+                      } else if (isControlsVisibleRef.current) {
                         showControls();
                       }
                     } else if (msg.type === 'buffering') {
                       setIsBuffering(msg.payload);
+                      isBufferingRef.current = !!msg.payload;
                     } else if (msg.type === 'loaded') {
                       setDuration(msg.payload.duration);
                       durationRef.current = msg.payload.duration;
@@ -2716,12 +3252,40 @@ loadSrc(src);
                         progressRef.current._lastSave = now;
                         saveCurrentProgress(msg.payload.time, msg.payload.duration);
                       }
+
+                      // Start loading next episode link 7 minutes before end so episode change avoids waiting
+                      const epTime = msg.payload.time || 0;
+                      const epDur = msg.payload.duration || durationRef.current || 0;
+                      const nextEpIdx = currentEpIdxRef.current + 1;
+                      const totalEps = episodesRef.current?.length || 0;
+                      if (
+                        epDur > 0 &&
+                        epTime > 0 &&
+                        (epDur - epTime) <= PREFETCH_LEAD_SECONDS &&
+                        nextEpIdx < totalEps &&
+                        !isStreamLoadingRef.current &&
+                        streamUrlRef.current
+                      ) {
+                        maybePrefetchNextEpisode(nextEpIdx);
+                      }
                     } else if (msg.type === 'error') {
+                      if (usedPrefetchRef.current && !prefetchFallbackRetriedRef.current) {
+                        prefetchFallbackRetriedRef.current = true;
+                        usedPrefetchRef.current = false;
+                        setIsBuffering(false);
+                        isBufferingRef.current = false;
+                        fetchStream(null, { bypassPrefetch: true });
+                        return;
+                      }
                       setIsVideoLoading(false);
                       setIsStreamLoading(false);
+                      isStreamLoadingRef.current = false;
+                      setIsBuffering(false);
+                      isBufferingRef.current = false;
                       setStreamUrl(null); // Force error state
                     } else if (msg.type === 'controlsVisibility') {
                       setIsControlsVisible(msg.payload);
+                      isControlsVisibleRef.current = !!msg.payload;
                     } else if (msg.type === 'mediaSessionPlay') {
                       togglePlayPause(true);
                     } else if (msg.type === 'mediaSessionPause') {
@@ -2805,6 +3369,13 @@ loadSrc(src);
         {/* Unified Gesture & UI Layer */}
         {!isInPip && !isMinimized && (
           <View style={[StyleSheet.absoluteFill, { zIndex: 10 }]} {...panResponder.panHandlers}>
+            {/* Independent Loading / Buffering Spinner — stays visible even when controls auto-hide */}
+            {(isStreamLoading || isVideoLoading || isBuffering) && (
+              <View style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center', zIndex: 15 }]} pointerEvents="none">
+                <ActivityIndicator size={60} color="#FF0000" />
+              </View>
+            )}
+
             <Animated.View
               pointerEvents={isControlsVisible ? 'box-none' : 'none'}
               style={[StyleSheet.absoluteFill, { backgroundColor: 'rgba(0,0,0,0.5)', justifyContent: 'space-between', opacity: controlsOpacity }]}
@@ -2834,11 +3405,9 @@ loadSrc(src);
                 </LinearGradient>
               )}
 
-              {/* Massive Center Controls / Player Loading Spinner */}
-              <View style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center' }]} pointerEvents="box-none">
-                {(isStreamLoading || (!streamUrl && isVideoLoading) || isBuffering) ? (
-                  <ActivityIndicator size={60} color="#FF0000" />
-                ) : !isLocked ? (
+              {/* Massive Center Controls */}
+              {!(isStreamLoading || isVideoLoading || isBuffering) && !isLocked && (
+                <View style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center' }]} pointerEvents="box-none">
                   <View style={{ flexDirection: 'row', alignItems: 'center', gap: isFullscreen ? 60 : 36 }}>
                     <TouchableOpacity onPress={() => currentEpIdx > 0 && changeEpisode(currentEpIdx - 1)} style={{ padding: 10 }} disabled={currentEpIdx === 0}>
                       <Ionicons name="play-skip-back" size={isFullscreen ? 36 : 26} color="#fff" style={{ opacity: currentEpIdx > 0 ? 1 : 0.4 }} />
@@ -2852,8 +3421,8 @@ loadSrc(src);
                       <Ionicons name="play-skip-forward" size={isFullscreen ? 36 : 26} color="#fff" style={{ opacity: currentEpIdx + 1 < (episodes?.length || 0) ? 1 : 0.4 }} />
                     </TouchableOpacity>
                   </View>
-                ) : null}
-              </View>
+                </View>
+              )}
 
               {/* Full-width Bottom Controls with Seek Bar touching bottom of player */}
               <View style={{ position: 'absolute', bottom: isFullscreen ? Math.max(insets.bottom, 16) : 0, left: 0, right: 0, zIndex: 100 }} pointerEvents="box-none">
@@ -3130,7 +3699,7 @@ loadSrc(src);
                         <Text style={S.epCountText}>{episodes.length || 2} Episodes</Text>
                       </View>
                       <View style={{ flexDirection: 'row', gap: 8 }}>
-                        <TouchableOpacity style={S.epActionBtn} onPress={fetchStream}>
+                        <TouchableOpacity style={S.epActionBtn} onPress={() => fetchStream(null, { bypassPrefetch: true })}>
                           <Ionicons name="refresh-outline" size={16} color="#9ca3af" />
                         </TouchableOpacity>
                         <TouchableOpacity style={S.epActionBtn} onPress={() => { setSortOrder(p => p === 'asc' ? 'desc' : 'asc'); setEpisodePage(0); }}>
