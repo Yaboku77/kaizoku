@@ -1,48 +1,61 @@
-import React, { useState, useEffect } from 'react';
-import { StatusBar } from 'expo-status-bar';
+import React, { useEffect, useState } from 'react';
+import { StatusBar } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import AppNavigator from './src/navigation/AppNavigator';
-import SplashScreen from './src/components/SplashScreen';
-import { PlayerProvider, usePlayer } from './src/context/PlayerContext';
-import { AuthProvider, useAuth } from './src/context/AuthContext';
-import { AuthModalProvider } from './src/context/AuthModalContext';
-import GlobalPlayer from './src/screens/PlayerScreen';
-import GlobalNotificationPopup from './src/components/GlobalNotificationPopup';
-import AppUpdatePopup from './src/components/AppUpdatePopup';
-
 import { useFonts, Shojumaru_400Regular } from '@expo-google-fonts/shojumaru';
 import * as SplashScreenNative from 'expo-splash-screen';
+import SplashScreen from './src/components/SplashScreen';
+import GlobalNotificationPopup from './src/components/GlobalNotificationPopup';
+import AppUpdatePopup from './src/components/AppUpdatePopup';
+import { UnifiedProfileMenu } from './src/components/UnifiedProfileMenu';
+import { YouTubePlayerOverlay } from './src/components/YouTubePlayerOverlay';
+import { AuthProvider } from './src/context/AuthContext';
+import { KaizokuBridgeProvider } from './src/context/kaizokuBridgeContext';
+import { KaizokuWebHost } from './src/screens/kaizokuWebHost';
 
-SplashScreenNative.preventAutoHideAsync();
+SplashScreenNative.preventAutoHideAsync().catch(() => { });
 
-// ─── Bridge: injects Firebase user uid into PlayerContext so settings sync ───
-function AuthPlayerBridge() {
-  const { user } = useAuth();
-  const { setUserUid } = usePlayer();
-  useEffect(() => {
-    setUserUid(user?.uid || null);
-  }, [user?.uid]);
-  return null;
+class PlayerErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { hasError: false };
+  }
+  static getDerivedStateFromError() {
+    return { hasError: true };
+  }
+  componentDidCatch() {
+    // Isolate overlay render faults so WebView shell remains usable
+  }
+  render() {
+    return this.state.hasError ? null : this.props.children;
+  }
 }
 
 export default function App() {
   const [showSplash, setShowSplash] = useState(true);
+  const [splashMinDone, setSplashMinDone] = useState(false);
+  const [webReady, setWebReady] = useState(false);
   const [fontsLoaded, fontError] = useFonts({
     Shojumaru: Shojumaru_400Regular,
   });
 
   useEffect(() => {
     if (fontsLoaded || fontError) {
-      // Hide the native black screen immediately to reveal our custom "K" screen underneath
-      SplashScreenNative.hideAsync();
-
-      const timer = setTimeout(() => {
-        setShowSplash(false);
-      }, 2000);
-      return () => clearTimeout(timer);
+      SplashScreenNative.hideAsync().catch(() => { });
+      const minTimer = setTimeout(() => setSplashMinDone(true), 1450);
+      const maxTimer = setTimeout(() => setShowSplash(false), 3200);
+      return () => {
+        clearTimeout(minTimer);
+        clearTimeout(maxTimer);
+      };
     }
   }, [fontsLoaded, fontError]);
+
+  useEffect(() => {
+    if (splashMinDone && webReady) {
+      setShowSplash(false);
+    }
+  }, [splashMinDone, webReady]);
 
   if (!fontsLoaded && !fontError) {
     return null;
@@ -51,19 +64,18 @@ export default function App() {
   return (
     <GestureHandlerRootView style={{ flex: 1, backgroundColor: '#000' }}>
       <SafeAreaProvider>
+        <StatusBar translucent backgroundColor="transparent" barStyle="light-content" />
         <AuthProvider>
-          <AuthModalProvider>
-            <PlayerProvider>
-              {/* Syncs uid from auth into player context for cloud pref saving */}
-              <AuthPlayerBridge />
-              <StatusBar style="light" backgroundColor="#000000" translucent />
-              <AppNavigator />
-              <GlobalPlayer />
-              <GlobalNotificationPopup />
-              <AppUpdatePopup />
-              <SplashScreen visible={showSplash} />
-            </PlayerProvider>
-          </AuthModalProvider>
+          <KaizokuBridgeProvider>
+            <KaizokuWebHost onWebReady={() => setWebReady(true)} />
+            <PlayerErrorBoundary>
+              <YouTubePlayerOverlay />
+            </PlayerErrorBoundary>
+            <UnifiedProfileMenu />
+            <GlobalNotificationPopup />
+            <AppUpdatePopup />
+            <SplashScreen visible={showSplash} />
+          </KaizokuBridgeProvider>
         </AuthProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>

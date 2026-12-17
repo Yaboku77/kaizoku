@@ -11,13 +11,37 @@ import { auth } from '../firebase';
 
 const AuthContext = createContext(null);
 
+function serializeFirebaseUser(u) {
+  if (!u || u.isAnonymous) return null;
+  // Firebase v12 UserImpl stores displayName/photoURL/email on prototype getters,
+  // so object spread alone can drop them across app reloads.
+  const photoURL =
+    u.photoURL ??
+    u.reloadUserInfo?.photoUrl ??
+    u.providerData?.find((p) => p?.photoURL)?.photoURL ??
+    null;
+  const displayName =
+    u.displayName ??
+    u.reloadUserInfo?.displayName ??
+    u.providerData?.find((p) => p?.displayName)?.displayName ??
+    null;
+  return {
+    ...u,
+    uid: u.uid,
+    email: u.email ?? null,
+    displayName,
+    photoURL,
+    emailVerified: Boolean(u.emailVerified),
+  };
+}
+
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
-      setUser(firebaseUser ? { ...firebaseUser } : null);
+      setUser(serializeFirebaseUser(firebaseUser));
       setLoading(false);
     });
     return unsub;
@@ -29,16 +53,17 @@ export function AuthProvider({ children }) {
     if (displayName) {
       await updateProfile(cred.user, { displayName });
     }
-    // Force state refresh so UI gets latest user object
-    setUser({ ...cred.user });
-    return cred.user;
+    const serialized = serializeFirebaseUser(cred.user);
+    setUser(serialized);
+    return serialized;
   };
 
   // ── Sign In ──────────────────────────────────────────────────────────────
   const signIn = async (email, password) => {
     const cred = await signInWithEmailAndPassword(auth, email, password);
-    setUser({ ...cred.user });
-    return cred.user;
+    const serialized = serializeFirebaseUser(cred.user);
+    setUser(serialized);
+    return serialized;
   };
 
   // ── Sign Out ─────────────────────────────────────────────────────────────
@@ -55,7 +80,7 @@ export function AuthProvider({ children }) {
     // Firebase doesn't automatically re-emit onAuthStateChanged after updateProfile,
     // so we reload the user and force a state update.
     await reload(auth.currentUser);
-    setUser({ ...auth.currentUser });
+    setUser(serializeFirebaseUser(auth.currentUser));
   };
 
   return (

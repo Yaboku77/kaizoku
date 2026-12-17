@@ -1,0 +1,1807 @@
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/geist-mono";
+@import "tailwindcss";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-panel: var(--panel);
+  --color-panel-section: var(--panel-section);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: #ffffff;
+  --color-chart-2: var(--chart-2);
+  --color-chart-4: var(--chart-4);
+  --font-sans: var(--font-sans);
+  --font-mono: var(--font-mono);
+}
+
+/* ==========================================================================
+   kaizoku TV v1.5.0 Educational Study — Design Tokens & Theme Matrix
+   ========================================================================== */
+:root {
+  color-scheme: light;
+  --tv-safe-top: 0px;
+  --tv-safe-bottom: 0px;
+  --tv-miniplayer-inset: 0px;
+  --font-sans: "Geist Variable", "Geist", ui-sans-serif, system-ui, -apple-system, sans-serif;
+  --font-mono: "Geist Mono Variable", "Geist Mono", ui-monospace, SFMono-Regular, monospace;
+
+  /* Light Theme Palette */
+  --background: #f5f5f5;
+  --foreground: #222222;
+  --card: #ffffff;
+  --card-foreground: #222222;
+  --popover: #fafafa;
+  --popover-foreground: #222222;
+  --panel: #f7f7f7;
+  --panel-section: #ffffff;
+  --secondary: #ebebeb;
+  --muted: #e8e8e8;
+  --muted-foreground: #595959;
+  --accent: #e4e4e4;
+  --accent-foreground: #222222;
+  --border: #d7d7d7;
+  --input: #d7d7d7;
+  --ring: #202020;
+  --primary: #202020;
+  --primary-foreground: #ffffff;
+  --color-primary: #202020;
+  --destructive: #641723;
+  --chart-2: #2a7e3b;
+  --chart-4: #ab6400;
+
+  --tv-nav-selected: #000000;
+  --tv-nav-selected-text: #ffffff;
+
+  /* Status Dots */
+  --status-airing: #2a7e3b;
+  --status-finished: #0d74ce;
+  --status-upcoming: #ab6400;
+  --status-cancelled: #ce2c31;
+
+  /* Radii & Spacing */
+  --radius: 0.75rem;
+  --tv-radius-control: 0.875rem;
+  --tv-radius-card: 1.125rem;
+  --tv-radius-panel: 1.375rem;
+  --tv-radius-dialog: 1.75rem;
+
+  --tv-gutter: clamp(0.75rem, 3.5vw, 4rem);
+  --tv-nav-top: calc(0.875rem + var(--tv-safe-top, 0px));
+  --tv-nav-height: 3.25rem;
+  --tv-nav-control: 2.375rem;
+  --tv-mobile-header-scale: 0.85;
+  --tv-mobile-nav-control: calc(2.5rem * var(--tv-mobile-header-scale));
+  --tv-nav-bottom: calc(var(--tv-nav-top) + var(--tv-nav-height));
+  --rail-width: 0px;
+  --banner-height: 0px;
+  --banner-offset: var(--banner-height, 0px);
+  --tv-content-top: calc(var(--tv-nav-bottom) + var(--banner-offset, 0px));
+  --tv-page-title-size: clamp(1.75rem, 3vw, 2.75rem);
+
+  /* Motion & Physics Tokens */
+  --motion-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --tv-motion: 0.22s;
+  --tv-press-duration: 85ms;
+  --motion-enter: 0.5s;
+  --motion-page: 0.6s;
+  --motion-crossfade: 0.25s;
+  --motion-exit: 0.18s;
+
+  /* Glass Material Tokens */
+  --tv-theme-glass-strength: 1;
+  --tv-panel-blur: 28px;
+  --tv-panel-saturation: 1.28;
+  --tv-compact-saturation: 1.35;
+  --tv-stroke: color-mix(in oklab, var(--foreground) 12%, transparent);
+  --tv-edge: inset 0 1px 0 color-mix(in oklab, #ffffff 70%, transparent);
+  --tv-glass-stroke: color-mix(in oklab, var(--foreground) 13%, transparent);
+  --tv-glass-edge: inset 0 1px 0 color-mix(in oklab, #ffffff 65%, transparent);
+  --tv-shadow: 0 12px 40px #00000018;
+  --tv-glass-foreground: #222222;
+  --tv-glass-secondary: #595959;
+  --tv-light-glass-filter: brightness(1.03);
+}
+
+html.dark {
+  color-scheme: dark;
+  --background: #1e1e1e;
+  --foreground: #eeeeee;
+  --card: #232323;
+  --card-foreground: #eeeeee;
+  --popover: #272727;
+  --popover-foreground: #eeeeee;
+  --panel: #1e1e1e;
+  --panel-section: #232323;
+  --secondary: #272727;
+  --muted: #252525;
+  --muted-foreground: #b4b4b4;
+  --accent: #2e2e2e;
+  --accent-foreground: #eeeeee;
+  --border: #3a3a3a;
+  --input: #3a3a3a;
+  --ring: #f5f5f5;
+  --primary: #f5f5f5;
+  --primary-foreground: #1e1e1e;
+  --color-primary: #f5f5f5;
+  --destructive: #ff9592;
+  --chart-2: #4ade80;
+  --chart-4: #fbbf24;
+
+  --tv-nav-selected: #ffffff;
+  --tv-nav-selected-text: #000000;
+
+  --status-airing: #aaff00;
+  --status-finished: #00aaff;
+  --status-upcoming: orange;
+  --status-cancelled: red;
+
+  --tv-panel-blur: 32px;
+  --tv-panel-saturation: 1.35;
+  --tv-stroke: color-mix(in oklab, #e8e8e8 14%, transparent);
+  --tv-edge: inset 0 1px 0 color-mix(in oklab, #ffffff 11%, transparent);
+  --tv-glass-stroke: color-mix(in oklab, #ffffff 16%, transparent);
+  --tv-glass-edge: inset 0 1px 0 color-mix(in oklab, #ffffff 14%, transparent);
+  --tv-shadow: 0 12px 40px #0000002e;
+  --tv-glass-foreground: #fafafa;
+  --tv-glass-secondary: #d4d4d4;
+  --tv-light-glass-filter: ;
+}
+
+html.dark.theme-black {
+  --background: #080808;
+  --foreground: #e8e8e8;
+  --card: #181818;
+  --card-foreground: #e8e8e8;
+  --popover: #141414;
+  --popover-foreground: #e8e8e8;
+  --panel: #0e0e0e;
+  --panel-section: #141414;
+  --secondary: #141414;
+  --muted: #161616;
+  --muted-foreground: #a8a8a8;
+  --accent: #222222;
+  --accent-foreground: #e8e8e8;
+  --border: #f5f5f51a;
+  --input: #f5f5f51a;
+  --primary: #f5f5f5;
+  --primary-foreground: #080808;
+  --color-primary: #f5f5f5;
+}
+
+html[data-full-glass="true"] {
+  --tv-full-glass-color: #747474;
+  --tv-full-glass-opacity: 18%;
+  --tv-full-glass-blur: 20px;
+  --tv-full-glass-solid: #202020;
+  --tv-glass-stroke: #8080804d;
+  --tv-glass-edge: inset 0 1px 0 #ffffff0d;
+  --tv-full-glass-background: color-mix(in oklab, #747474 18%, transparent);
+  --tv-full-glass-backdrop: blur(20px) saturate(1.2);
+}
+
+html[data-desktop-navigation="side"] {
+  --rail-width: 4.5rem;
+}
+
+@media (max-width: 899px) {
+  html[data-desktop-navigation="side"] {
+    --rail-width: 0px;
+  }
+}
+
+/* Base & Scrollbar Suppression (kaizoku.cx uses custom .viewport-scrollbar) */
+html {
+  font-family: var(--font-sans);
+  color: var(--foreground);
+  scrollbar-width: none;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  -webkit-tap-highlight-color: transparent;
+  overscroll-behavior-y: none;
+}
+
+html::-webkit-scrollbar {
+  display: none;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background-color: var(--background);
+  color: var(--foreground);
+  isolation: isolate;
+  overflow-x: clip;
+  overscroll-behavior-y: none;
+  touch-action: manipulation;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+input,
+textarea {
+  -webkit-user-select: text;
+  user-select: text;
+}
+
+.kaizoku-route-page {
+  animation: hz-rise 0.24s var(--motion-ease) backwards;
+}
+
+html.mobile-search-open,
+html.mobile-search-open body {
+  overflow: hidden;
+}
+
+::selection {
+  background: color-mix(in oklab, var(--primary) 24%, transparent);
+}
+
+.scrollbar-none {
+  scrollbar-width: none;
+}
+
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+.tv-page-title {
+  font-size: var(--tv-page-title-size);
+  font-weight: 640;
+  letter-spacing: -0.065em;
+  line-height: 1.04;
+}
+
+/* ==========================================================================
+   View Transitions API
+   ========================================================================== */
+::view-transition-group(root) {
+  animation-duration: var(--motion-crossfade);
+  animation-timing-function: ease;
+}
+
+/* ==========================================================================
+   All Named @keyframes Extracted from kaizoku.cx
+   ========================================================================== */
+@keyframes tv-dialog-enter {
+  0% {
+    opacity: 0;
+    scale: 0.985;
+  }
+
+  100% {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@keyframes tv-menu-open {
+  0% {
+    opacity: 0;
+    scale: 0.965;
+  }
+
+  100% {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@keyframes hz-rise {
+  0% {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes hz-fade {
+  0% {
+    opacity: 0;
+  }
+
+  100% {
+    opacity: var(--fade-opacity, 1);
+  }
+}
+
+@keyframes skeleton-sweep {
+  0% {
+    transform: translate(-100%);
+  }
+
+  100% {
+    transform: translate(100%);
+  }
+}
+
+@keyframes state-icon-in {
+  0% {
+    opacity: 0;
+    scale: 0.75;
+  }
+
+  100% {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@keyframes nav-progress {
+  0% {
+    width: 0%;
+  }
+
+  8% {
+    width: 45%;
+  }
+
+  25% {
+    width: 70%;
+  }
+
+  55% {
+    width: 86%;
+  }
+
+  100% {
+    width: 94%;
+  }
+}
+
+@keyframes rank-color-shimmer {
+  0% {
+    opacity: 0;
+  }
+
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes kaizoku-pulse {
+
+  0%,
+  100% {
+    opacity: 0.65;
+    transform: scale(0.94);
+  }
+
+  50% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1);
+  }
+}
+
+@keyframes sheet-in {
+  0% {
+    translate: 0px 100%;
+  }
+
+  100% {
+    translate: 0px;
+  }
+}
+
+@keyframes sheet-out {
+  0% {
+    translate: 0px;
+  }
+
+  100% {
+    translate: 0px 100%;
+  }
+}
+
+@keyframes drawer-in {
+  0% {
+    translate: 100%;
+  }
+
+  100% {
+    translate: 0px;
+  }
+}
+
+@keyframes mobile-flyout-open {
+  0% {
+    clip-path: var(--flyout-mask, circle(0% at 92% 4%));
+    opacity: 0.7;
+  }
+
+  100% {
+    clip-path: inset(0 round var(--tv-radius-dialog));
+    opacity: 1;
+  }
+}
+
+@keyframes mobile-flyout-content {
+  0% {
+    opacity: 0;
+    translate: 0px -0.2rem;
+  }
+
+  100% {
+    opacity: 1;
+    translate: none;
+  }
+}
+
+@keyframes notification-in {
+  0% {
+    opacity: 0;
+    transform: translateY(-0.3rem) scale(0.98);
+  }
+
+  100% {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes settings-detail-in {
+  0% {
+    opacity: 0;
+    translate: 0px 0.25rem;
+  }
+
+  100% {
+    opacity: 1;
+    translate: 0px;
+  }
+}
+
+.hz-rise {
+  animation: hz-rise var(--motion-enter) var(--motion-ease) backwards;
+}
+
+.hz-fade {
+  animation: hz-fade var(--motion-enter) var(--motion-ease) backwards;
+}
+
+.state-icon {
+  transform-origin: 50% center;
+  animation: state-icon-in var(--motion-exit) var(--motion-ease) backwards;
+}
+
+.kaizoku-pulse {
+  animation: kaizoku-pulse 1.8s ease-in-out infinite;
+}
+
+.nav-progress {
+  animation: 8s ease-out 0s 1 normal forwards running nav-progress;
+}
+
+/* ==========================================================================
+   Glassmorphism & Material System (.tv-glass, .tv-panel, .tv-menu, etc.)
+   ========================================================================== */
+:where(.tv-glass, .tv-menu, .tv-modal, .tv-dialog-glass, .tv-nav-glass, .tv-segmented, .tv-select, .tv-glass-foreground) {
+  color: var(--foreground);
+}
+
+:is(.tv-glass, .tv-menu, .tv-modal, .tv-dialog-glass, .tv-nav-glass, .tv-segmented, .tv-select) {
+  --tv-glass-tint: var(--tv-full-glass-color, var(--tv-glass-color, var(--popover)));
+  --tv-glass-fill-opacity: var(--tv-full-glass-opacity,
+      calc(var(--tv-glass-opacity, 52%) * var(--tv-theme-glass-strength)));
+  --tv-glass-blur: var(--tv-full-glass-blur, var(--tv-panel-blur));
+  --tv-glass-saturation: var(--tv-panel-saturation);
+  --tv-glass-solid: var(--tv-full-glass-solid, var(--tv-glass-tint));
+  --tv-glass-background: var(--tv-glass-solid);
+  border: 1px solid var(--tv-glass-stroke);
+  background-color: var(--tv-glass-background);
+  box-shadow: var(--tv-glass-edge), var(--tv-shadow);
+}
+
+html.dark :is(.tv-glass, .tv-popover, .tv-dialog-glass, .tv-modal, .tv-nav-glass) {
+  --tv-glass-color: color-mix(in oklab, #0d0d12 78%, var(--popover));
+}
+
+@supports (backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px)) {
+  :is(.tv-glass, .tv-menu, .tv-modal, .tv-dialog-glass, .tv-nav-glass, .tv-segmented, .tv-select) {
+    --tv-glass-material-filter: blur(var(--tv-glass-blur)) var(--tv-full-glass-color-filter, saturate(var(--tv-glass-saturation)) var(--tv-light-glass-filter, ));
+    backdrop-filter: var(--tv-glass-material-filter);
+    -webkit-backdrop-filter: var(--tv-glass-material-filter);
+  }
+
+  @supports (color: color-mix(in lab, red, red)) {
+    :is(.tv-glass, .tv-menu, .tv-modal, .tv-dialog-glass, .tv-nav-glass, .tv-segmented, .tv-select) {
+      --tv-glass-background: color-mix(in oklab,
+          var(--tv-glass-tint) var(--tv-glass-fill-opacity),
+          transparent);
+    }
+  }
+
+  :where(.tv-glass, .tv-menu, .tv-modal, .tv-dialog-glass, .tv-nav-glass, .tv-segmented) :is(.tv-segmented, .tv-select, .tv-glass:where(.tv-control, .tv-compact-glass)) {
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+}
+
+:is(.tv-compact-glass, .tv-segmented, .tv-select, .tv-glass:where(.tv-control)) {
+  --tv-glass-blur: var(--tv-full-glass-blur, 18px);
+  --tv-glass-saturation: var(--tv-compact-saturation);
+  box-shadow: var(--tv-glass-edge);
+}
+
+.tv-nav-glass {
+  --tv-glass-color: color-mix(in oklab, #282832 42%, var(--popover));
+}
+
+:is(.tv-nav-glass, .tv-segmented, .tv-select, .tv-glass:where(.tv-control)) {
+  --tv-glass-opacity: 44%;
+}
+
+:is(.tv-popover, .tv-dialog-glass, .tv-modal) {
+  --tv-glass-opacity: 76%;
+  --tv-glass-blur: 16px;
+}
+
+.tv-glass-on-artwork {
+  --tv-theme-glass-strength: 1;
+}
+
+:where(html[data-full-glass="true"]) .tv-glass-on-artwork {
+  --tv-full-glass-color-filter: brightness(0.3);
+  --tv-glass-foreground: #fafafa;
+  --tv-glass-secondary: #e5e5e5;
+  --tv-glass-solid: #242424;
+}
+
+:is(.tv-select, .tv-glass:where(.tv-control)):not(:disabled, [aria-disabled="true"]):where( :hover,
+  [data-state="open"],
+  [aria-expanded="true"]) {
+  --tv-glass-tint: var(--tv-full-glass-color,
+      color-mix(in oklab, var(--tv-glass-color, var(--popover)), var(--foreground) 10%));
+}
+
+:where(html[data-full-glass="true"]) :is(.tv-select, .tv-glass:where(.tv-control)):not(:disabled, [aria-disabled="true"]):where( :hover,
+  [data-state="open"],
+  [aria-expanded="true"]) {
+  --tv-glass-fill-opacity: calc(var(--tv-full-glass-opacity) + 8%);
+}
+
+:is(.tv-menu, .tv-popover)[data-state="open"] {
+  animation: tv-menu-open var(--tv-motion) var(--motion-ease) both;
+}
+
+/* Rich Frosted Glass Menus (Save Anime, ⋮ More Menu, Server Dropdown, Profile Popover) */
+.tv-menu,
+.tv-frosted-menu {
+  --tv-glass-fill-opacity: 76%;
+  --tv-glass-tint: color-mix(in oklab, var(--popover) 78%, #0e0e14);
+  --tv-glass-background: color-mix(in oklab, #101016 78%, transparent);
+  background-color: var(--tv-glass-background);
+  border: 1px solid color-mix(in oklab, var(--foreground) 18%, transparent);
+  backdrop-filter: blur(18px) saturate(1.25);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.14),
+    0 16px 36px rgba(0, 0, 0, 0.52);
+}
+
+html:not(.dark) :is(.tv-menu, .tv-frosted-menu) {
+  --tv-glass-background: color-mix(in oklab, #ffffff 80%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.85),
+    0 14px 32px rgba(0, 0, 0, 0.16);
+}
+
+html[data-full-glass="true"] :is(.tv-menu, .tv-frosted-menu) {
+  --tv-full-glass-opacity: 74%;
+  --tv-glass-background: color-mix(in oklab, var(--popover) 74%, transparent);
+  backdrop-filter: blur(18px) saturate(1.25);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+}
+
+.tv-dialog-glass[data-placement="center"][data-state="open"] {
+  animation: tv-dialog-enter 0.18s var(--motion-ease) both;
+}
+
+.tv-panel {
+  --tv-panel-base: color-mix(in oklab, var(--panel-section) 91%, var(--background));
+  border: 1px solid var(--tv-stroke);
+  border-radius: var(--tv-radius-panel);
+  background-color: var(--tv-full-glass-background,
+      color-mix(in oklab,
+        var(--tv-panel-color, var(--tv-panel-base)) var(--tv-panel-opacity, 100%),
+        transparent));
+  backdrop-filter: var(--tv-full-glass-backdrop, none);
+  -webkit-backdrop-filter: var(--tv-full-glass-backdrop, none);
+  box-shadow: var(--tv-edge);
+}
+
+/* Darker, GPU-friendly Frosted Glass for Watch Episode & Comments sections/drawers */
+.tv-watch-frosted {
+  --tv-glass-blur: 14px;
+  --tv-glass-saturation: 1.22;
+  background-color: rgba(10, 10, 15, 0.82);
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  backdrop-filter: blur(14px) saturate(1.22);
+  -webkit-backdrop-filter: blur(14px) saturate(1.22);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 10px 28px rgba(0, 0, 0, 0.44);
+}
+
+.tv-watch-drawer {
+  --tv-glass-blur: 18px;
+  --tv-glass-saturation: 1.25;
+  background-color: rgba(8, 8, 12, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  backdrop-filter: blur(18px) saturate(1.25);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.12),
+    0 -12px 36px rgba(0, 0, 0, 0.52);
+}
+
+html:not(.dark) .tv-watch-frosted,
+html:not(.dark) .tv-watch-drawer {
+  background-color: rgba(232, 232, 240, 0.84);
+  border-color: rgba(0, 0, 0, 0.12);
+  backdrop-filter: blur(16px) saturate(1.2);
+  -webkit-backdrop-filter: blur(16px) saturate(1.2);
+}
+
+.tv-control {
+  transition:
+    background-color var(--tv-motion) ease,
+    border-color var(--tv-motion) ease,
+    color var(--tv-motion) ease,
+    scale var(--tv-press-duration) var(--motion-ease),
+    opacity var(--tv-motion) ease;
+}
+
+.tv-control:active:not(:disabled) {
+  scale: 0.96;
+}
+
+/* ==========================================================================
+   Sliding Pill Physics ([data-sliding-pill] & .pill-lens)
+   ========================================================================== */
+[data-sliding-pill] {
+  isolation: isolate;
+  touch-action: manipulation;
+  --selected-pill-background: transparent;
+  --pill-motion: 0.21s cubic-bezier(0.22, 1.16, 0.36, 1);
+  position: relative;
+}
+
+[data-sliding-pill]::before,
+.pill-lens {
+  --lens-x: var(--pill-drag-x, var(--pill-x, 0px));
+  --lens-y: var(--pill-drag-y, var(--pill-y, 0px));
+  z-index: -1;
+  width: var(--pill-width, 0px);
+  height: var(--pill-height, 0px);
+  border-radius: var(--pill-radius, 999px);
+  pointer-events: none;
+  translate: var(--lens-x) var(--lens-y);
+  position: absolute;
+  inset: 0px auto auto 0px;
+}
+
+[data-sliding-pill][data-pill-ready="true"]::before {
+  transition:
+    translate var(--pill-motion),
+    transform var(--pill-motion),
+    scale var(--pill-motion),
+    width var(--pill-motion),
+    height var(--pill-motion),
+    opacity 0.16s ease;
+}
+
+[data-sliding-pill]::before {
+  content: "";
+  background: var(--pill-fill, var(--primary));
+}
+
+[data-sliding-pill][data-pill-animating]::before {
+  opacity: 0;
+  transition: none;
+}
+
+[data-sliding-pill][data-pill-animating] [data-pill-axis] {
+  color: var(--muted-foreground) !important;
+}
+
+[data-sliding-pill][data-pill-animating] :is(.tv-control, [data-slot="button"]):is(:active, :hover) {
+  background-color: transparent !important;
+  scale: 1 !important;
+}
+
+.pill-lens {
+  z-index: 3;
+  transform-origin: 0px 0px;
+  contain: strict;
+  color: var(--primary-foreground);
+  background: var(--pill-fill, var(--primary));
+  transition:
+    background-color 0.14s,
+    box-shadow 0.14s,
+    color 0.14s;
+  overflow: clip;
+  translate: none;
+}
+
+[data-sliding-pill] .pill-lens [data-pill-axis] {
+  color: var(--primary-foreground) !important;
+}
+
+@keyframes tv-browse-popover-in {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.86);
+  }
+
+  58% {
+    opacity: 1;
+    transform: translateY(-3px) scale(1.035);
+  }
+
+  82% {
+    opacity: 1;
+    transform: translateY(1px) scale(0.99);
+  }
+
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes tv-browse-popover-out {
+  0% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+
+  100% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.92);
+  }
+}
+
+@keyframes tv-browse-item-pop {
+  0% {
+    transform: scale(0.92);
+  }
+
+  55% {
+    transform: scale(1.035);
+  }
+
+  100% {
+    transform: scale(1);
+  }
+}
+
+.mobile-browse-popover[data-state="open"] {
+  transform-origin: 50% 100%;
+  animation: tv-browse-popover-in 320ms cubic-bezier(0.22, 1.24, 0.36, 1) both !important;
+}
+
+.mobile-browse-popover[data-state="closing"] {
+  transform-origin: 50% 100%;
+  animation: tv-browse-popover-out 150ms ease-in both !important;
+  pointer-events: none;
+}
+
+:is(.mobile-browse-popover, .browse-popover) [data-sliding-pill]>a {
+  min-height: 2.5rem;
+  transition:
+    color 0.14s ease,
+    transform 0.24s cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+
+:is(.mobile-browse-popover, .browse-popover) [data-sliding-pill]>a:active {
+  transform: scale(0.96);
+}
+
+:is(.mobile-browse-popover, .browse-popover) [data-sliding-pill]>a:is([aria-current="page"], [data-pill-selected="true"]) {
+  color: var(--tv-nav-selected-text, var(--primary-foreground)) !important;
+  animation: tv-browse-item-pop 280ms cubic-bezier(0.22, 1.35, 0.36, 1);
+}
+
+.pill-lens>span {
+  transform-origin: 0px 0px;
+  position: absolute;
+  inset: 0px;
+}
+
+.pill-lens>span>span {
+  position: absolute;
+}
+
+[data-pill-dragging]>.pill-lens {
+  color: var(--foreground);
+  background:
+    linear-gradient(160deg, #ffffff29, transparent 46%, #ffffff0d),
+    color-mix(in oklab, var(--foreground) 14%, var(--tv-glass-solid, var(--popover)));
+  box-shadow:
+    inset 0 0 0 1px color-mix(in oklab, var(--foreground) 23%, transparent),
+    inset 0 1px 1px #ffffff80,
+    inset 0 -1px 2px #ffffff30,
+    0 3px 9px #0002;
+}
+
+.tv-segmented {
+  border-radius: 999px;
+  align-items: center;
+  gap: 0.1875rem;
+  padding: 0.25rem;
+  display: inline-flex;
+}
+
+.tv-segmented>button,
+.tv-segmented>a {
+  min-height: 2.375rem;
+  color: var(--muted-foreground);
+  border-radius: 999px;
+  justify-content: center;
+  align-items: center;
+  gap: 0.4375rem;
+  padding-inline: 0.875rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  display: inline-flex;
+  position: relative;
+  z-index: 1;
+  transition: color 0.16s ease;
+  cursor: pointer;
+}
+
+.tv-segmented>button:hover,
+.tv-segmented>a:hover {
+  color: var(--foreground);
+}
+
+.tv-segmented>button:is([aria-current="page"], [aria-pressed="true"], [aria-selected="true"], [data-pill-selected="true"]),
+.tv-segmented>a:is([aria-current="page"], [aria-pressed="true"], [aria-selected="true"], [data-pill-selected="true"]) {
+  color: var(--primary-foreground);
+  background: var(--selected-pill-background, var(--primary));
+}
+
+/* ==========================================================================
+   Ambient Artwork Canvas & Dynamic Color Layer (Exact kaizoku.cx .svelte-1gxvqcm)
+   ========================================================================== */
+.ambient-artwork {
+  --ambient-artwork-opacity: 0.36;
+  --ambient-blur: 36px;
+  --ambient-fade: 420ms;
+  position: fixed;
+  inset: 0;
+  contain: strict;
+  transform: translateZ(0);
+  pointer-events: none;
+  z-index: -1;
+  pointer-events: none;
+  overflow: clip;
+}
+
+.ambient-artwork[data-darkening="medium"] {
+  --ambient-artwork-opacity: 0.22;
+}
+
+.ambient-artwork[data-darkening="heavy"] {
+  --ambient-artwork-opacity: 0.11;
+}
+
+.ambient-artwork .artwork-layer {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  background: color-mix(in oklab,
+      var(--ambient-artwork-color, var(--background)) 12%,
+      var(--background));
+  transition: opacity var(--ambient-fade) ease;
+}
+
+.ambient-artwork .artwork-layer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(ellipse 95% 65% at 50% 20%,
+      color-mix(in oklab, var(--background) 28%, transparent),
+      color-mix(in oklab, var(--background) 86%, transparent) 78%);
+}
+
+.ambient-artwork .artwork-layer.visible {
+  opacity: 1;
+}
+
+.ambient-artwork .artwork-layer :is(img, canvas) {
+  object-fit: cover;
+  object-position: 50% 35%;
+  width: 100%;
+  height: 100%;
+  opacity: var(--ambient-artwork-opacity);
+  scale: 1.2;
+}
+
+.dark .ambient-artwork .artwork-layer img {
+  filter: blur(var(--ambient-blur)) brightness(0.46) contrast(1.06);
+}
+
+:root:not(.dark) .ambient-artwork .artwork-layer img {
+  filter: blur(var(--ambient-blur));
+}
+
+:root:not(.dark) .ambient-artwork .artwork-layer {
+  background: color-mix(in oklab,
+      var(--ambient-artwork-color, var(--background)) 22%,
+      var(--background));
+}
+
+:root:not(.dark) .ambient-artwork[data-darkening="light"] {
+  --ambient-artwork-opacity: 0.42;
+}
+
+:root:not(.dark) .ambient-artwork[data-darkening="medium"] {
+  --ambient-artwork-opacity: 0.28;
+}
+
+:root:not(.dark) .ambient-artwork[data-darkening="heavy"] {
+  --ambient-artwork-opacity: 0.16;
+}
+
+/* ==========================================================================
+   Hero Spotlight Carousel (.hero, .banner-bg.ambient)
+   ========================================================================== */
+.hero {
+  --hero-height: clamp(30rem, 63svh, 45rem);
+  --hero-content-fade: linear-gradient(to top in oklab,
+      color-mix(in oklab, var(--background) 90%, transparent) 3%,
+      color-mix(in oklab, var(--background) 76%, transparent) 30%,
+      color-mix(in oklab, var(--background) 38%, transparent) 49%,
+      transparent 76%);
+  margin-top: var(--tv-content-top);
+  height: var(--hero-height);
+  cursor: grab;
+  touch-action: pan-y;
+  user-select: none;
+  position: relative;
+}
+
+.hero.dragging {
+  cursor: grabbing;
+}
+
+:root:not(.dark) .hero {
+  --hero-content-fade: linear-gradient(to top in oklab,
+      color-mix(in oklab, var(--background) 94%, transparent) 3%,
+      color-mix(in oklab, var(--background) 86%, transparent) 30%,
+      color-mix(in oklab, var(--background) 60%, transparent) 50%,
+      transparent 78%);
+}
+
+.banner-bg {
+  --ambient-mix: 0;
+  z-index: -1;
+  pointer-events: none;
+  position: absolute;
+  inset-block-start: calc(-1 * var(--tv-content-top));
+  inset-block-end: 0;
+  inset-inline: 0;
+  overflow: hidden;
+  mask-image: linear-gradient(rgb(0, 0, 0) 62%, rgba(0, 0, 0, 0));
+}
+
+.tv-hero-backdrop {
+  inset-block-start: calc(-1 * var(--tv-content-top));
+  inset-inline: calc(-1 * var(--rail-width)) 0;
+}
+
+.banner-bg.ambient {
+  height: 100dvh;
+  inset-block-end: auto;
+  mask-image: linear-gradient(rgb(0, 0, 0) 42%, rgba(0, 0, 0, 0.8) 65%, rgba(0, 0, 0, 0) 98%);
+}
+
+@media (max-width: 899px) {
+  :root {
+    --banner-offset: 0px;
+  }
+
+  .banner-bg.ambient {
+    height: 100svh;
+  }
+}
+
+.hero .title {
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+  font-size: clamp(1.4rem, 3vw, 2.5rem);
+  font-weight: 700;
+  line-height: 1.15;
+}
+
+.hero .title.has-logo {
+  max-width: 100%;
+}
+
+.hero .title-logo {
+  object-fit: contain;
+  object-position: left center;
+  filter: drop-shadow(rgba(0, 0, 0, 0.5) 0px 3px 12px);
+  width: auto;
+  max-width: min(100%, 26rem);
+  max-height: clamp(6rem, 14svh, 9rem);
+  display: block;
+}
+
+.hero .backdrop {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 0.9s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.hero .backdrop.active {
+  opacity: 1;
+}
+
+.hero .hero-image {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 22%;
+  position: absolute;
+  inset: 0;
+}
+
+.ambient .hero-image {
+  opacity: calc(1 - var(--ambient-mix, 0));
+}
+
+.hero .scrim {
+  position: absolute;
+  inset: 0;
+  background: var(--hero-content-fade);
+}
+
+.ambient .scrim {
+  opacity: calc(1 - var(--ambient-mix, 0) * 0.72);
+}
+
+@media (width >=900px) {
+  .hero .scrim {
+    background:
+      linear-gradient(to right in oklab,
+        color-mix(in oklab, var(--background) 70%, transparent),
+        transparent 9rem),
+      var(--hero-content-fade);
+  }
+}
+
+.hero .content {
+  position: absolute;
+  inset: 0;
+  width: calc(100% - 2 * var(--tv-gutter));
+  margin-inline: auto;
+  pointer-events: none;
+  display: flex;
+  align-items: flex-end;
+  padding-block-end: clamp(1.75rem, 4vw, 3.25rem);
+}
+
+.hero .inner {
+  max-width: 42rem;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.9rem;
+}
+
+.hero .cta {
+  pointer-events: auto;
+}
+
+.hero .desc {
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: clamp(0.875rem, 1.2vw, 1.0625rem);
+  line-height: 1.55;
+  color: var(--foreground);
+  max-width: 36rem;
+}
+
+.dark .hero .title {
+  text-shadow: 0 3px 18px var(--background);
+}
+
+.dark .hero .desc {
+  text-shadow: 0 1px 5px var(--background);
+}
+
+.hero .indicators {
+  position: absolute;
+  bottom: 0.45rem;
+  inset-inline: 0;
+  width: calc(100% - 2 * var(--tv-gutter));
+  margin-inline: auto;
+  display: flex;
+  justify-content: flex-end;
+  pointer-events: none;
+  z-index: 5;
+}
+
+.hero .dots {
+  display: flex;
+  align-items: center;
+  pointer-events: auto;
+}
+
+.hero .dot {
+  width: 1.125rem;
+  height: 1.25rem;
+  display: grid;
+  place-items: center;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  transition: width 0.24s var(--motion-ease);
+}
+
+.hero .dot::before {
+  content: "";
+  width: calc(100% - 0.375rem);
+  height: 0.25rem;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--foreground) 34%, transparent);
+  transition: background-color 0.2s ease;
+}
+
+.hero .dot:hover::before {
+  background: color-mix(in oklab, var(--foreground) 64%, transparent);
+}
+
+.hero .dot.active {
+  width: 1.875rem;
+}
+
+.hero .dot.active::before {
+  background: var(--foreground);
+}
+
+@media (width <=700px) {
+  .hero {
+    height: calc(var(--hero-height) * 0.85);
+  }
+
+  .hero .scrim {
+    background:
+      linear-gradient(to bottom in oklab,
+        color-mix(in oklab, var(--background) 72%, transparent),
+        transparent 10rem),
+      var(--hero-content-fade);
+  }
+
+  .hero .content {
+    justify-content: center;
+    text-align: center;
+    padding-bottom: 1.25rem;
+  }
+
+  .hero .inner {
+    text-align: center;
+    align-items: center;
+    gap: 0.65rem;
+    max-width: 100%;
+  }
+
+  .hero .title-logo {
+    max-width: min(74vw, 13.5rem);
+    max-height: 4.5rem;
+    margin-inline: auto;
+    object-position: center center;
+  }
+
+  .hero .hero-metadata {
+    --metadata-gap: 0.625rem;
+    justify-content: center;
+  }
+
+  .hero .cta {
+    gap: 0.5rem;
+    margin-top: 0.35rem;
+  }
+
+  .hero .desc,
+  .hero .indicators {
+    display: none;
+  }
+}
+
+.anime-hero-metadata {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem var(--metadata-gap, 0.75rem);
+  font-size: 0.95rem;
+  font-weight: 550;
+  line-height: 1.35;
+  color: color-mix(in oklab, var(--foreground) 90%, var(--muted-foreground));
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+@media (width >=900px) {
+  .anime-hero-metadata {
+    font-size: clamp(0.85rem, 1.19vw, 1.0625rem);
+  }
+}
+
+.anime-hero-metadata li {
+  display: flex;
+  align-items: center;
+  gap: var(--metadata-gap, 0.75rem);
+}
+
+.anime-hero-metadata li+li::before {
+  content: "";
+  border-inline-start: 1px solid color-mix(in oklab, var(--foreground) 35%, transparent);
+  block-size: 0.75em;
+}
+
+/* ==========================================================================
+   Card Feedback, Rank Shimmer, Metadata Pills & Skeleton Sweep
+   ========================================================================== */
+.tv-card-feedback {
+  --tv-card-emphasis: 0%;
+  --tv-card-scale: none;
+  --tv-card-zoom: none;
+  --tv-card-visual-scale: none;
+  --tv-card-motion-duration: initial;
+  --card-accent: var(--color-primary);
+  transition:
+    scale var(--tv-motion) var(--motion-ease),
+    background-color var(--tv-motion) ease,
+    border-color var(--tv-motion) ease,
+    color var(--tv-motion) ease;
+}
+
+.tv-card-feedback.tv-panel {
+  --tv-card-hover-scale: 1.012;
+  --tv-panel-color: color-mix(in oklab, var(--foreground) var(--tv-card-emphasis), var(--card));
+  border-color: color-mix(in oklab,
+      var(--foreground) calc(12% + var(--tv-card-emphasis)),
+      transparent);
+}
+
+.tv-card-feedback :where(.card-artwork) {
+  outline: 1px solid color-mix(in oklab, var(--foreground) calc(2 * var(--tv-card-emphasis)), transparent);
+  outline-offset: -1px;
+}
+
+.tv-card-feedback .tv-card-image {
+  transition: transform 0.3s var(--motion-ease);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .tv-card-feedback:hover {
+    --tv-card-emphasis: 8%;
+    --tv-card-zoom: 1.045;
+    --tv-card-scale: var(--tv-card-hover-scale, none);
+  }
+
+  .tv-card-feedback:hover .tv-card-image {
+    transform: scale(1.045);
+  }
+}
+
+.tv-card-feedback:active {
+  --tv-card-emphasis: 14%;
+  --tv-card-zoom: none;
+  --tv-card-visual-scale: 0.97;
+  --tv-card-motion-duration: var(--tv-press-duration);
+  transition-duration: var(--tv-press-duration);
+}
+
+.tv-card-feedback :where(.card-artwork, .tv-card-visual) {
+  scale: var(--tv-card-visual-scale);
+  transition: scale var(--tv-card-motion-duration, var(--tv-motion)) var(--motion-ease);
+}
+
+.card-list-action {
+  position: absolute;
+  top: 0.5rem;
+  right: 0.5rem;
+  z-index: 4;
+  opacity: 0;
+  scale: 0.85;
+  transition:
+    opacity var(--tv-motion) var(--motion-ease),
+    scale var(--tv-motion) var(--motion-ease),
+    background-color 0.15s ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+
+  .group:hover .card-list-action,
+  .group:focus-within .card-list-action,
+  .card-list-action[aria-expanded="true"] {
+    opacity: 1;
+    scale: 1;
+  }
+}
+
+@media (hover: none) {
+  .card-list-action {
+    opacity: 0.92;
+    scale: 1;
+  }
+}
+
+.tv-card-metadata {
+  display: flex;
+  align-items: center;
+  gap: 0.3125rem;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.tv-card-metadata::-webkit-scrollbar {
+  display: none;
+}
+
+.tv-metadata-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  flex-shrink: 0;
+  font-size: 0.6875rem;
+  font-weight: 650;
+  line-height: 1.25;
+  padding: 0.125rem 0.5rem;
+  border-radius: 999px;
+  font-variant-numeric: tabular-nums;
+  color: var(--foreground);
+}
+
+/* Rank Number Shimmer (Top Airing 1–10) */
+.card-rank-shade {
+  pointer-events: none;
+  background: radial-gradient(72% 45% at 0px 0px,
+      rgba(0, 0, 0, 0.52),
+      rgba(0, 0, 0, 0.34) 38%,
+      rgba(0, 0, 0, 0));
+  position: absolute;
+  inset: 0px;
+}
+
+.card-rank {
+  pointer-events: none;
+  color: #ffffff;
+  letter-spacing: normal;
+  font-size: calc(0.9 * clamp(2.125rem, 5vw, 3.25rem));
+  font-weight: 750;
+  line-height: 1.12;
+  position: absolute;
+  inset-block-start: 4%;
+  inset-inline-start: 6%;
+  mask-image: linear-gradient(rgb(0, 0, 0) 32%,
+      rgba(0, 0, 0, 0.86) 55%,
+      rgba(0, 0, 0, 0.42) 86%,
+      rgba(0, 0, 0, 0.32));
+}
+
+.card-rank[data-rank-clipped="true"] {
+  visibility: hidden;
+}
+
+.card-rank[data-rank-clipped="true"]::after {
+  animation-play-state: paused;
+}
+
+.card-rank>span {
+  filter: drop-shadow(rgba(8, 12, 23, 0.65) 0px 1px 2px);
+  padding-inline-end: 0.1em;
+  display: block;
+  color: transparent;
+  background: linear-gradient(rgb(255, 255, 255) 42%, rgb(220, 229, 241)) text;
+  -webkit-background-clip: text;
+}
+
+.card-rank::after {
+  content: attr(data-rank);
+  color: transparent;
+  background: linear-gradient(rgb(248, 252, 255) 40%, rgb(175, 203, 239)) text;
+  -webkit-background-clip: text;
+  animation: 14s ease-in-out 0s infinite alternate none running rank-color-shimmer;
+  position: absolute;
+  inset: 0px;
+}
+
+/* Skeleton Sweep */
+.skeleton {
+  position: relative;
+  overflow: hidden;
+  background: color-mix(in oklab, var(--muted) 75%, transparent);
+}
+
+.skeleton::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(105deg,
+      transparent 20%,
+      color-mix(in oklab, var(--foreground) 8%, transparent) 50%,
+      transparent 80%);
+  animation: 1.8s ease-in-out 0s infinite normal none running skeleton-sweep;
+}
+
+/* ==========================================================================
+   Inertia Rail & Edge Fade Masks
+   ========================================================================== */
+.inertia-rail {
+  touch-action: auto;
+  user-select: none;
+  scrollbar-width: none;
+  overflow-x: auto;
+  overflow-y: clip;
+}
+
+.inertia-rail::-webkit-scrollbar {
+  display: none;
+}
+
+.inertia-rail * {
+  user-select: none;
+}
+
+.inertia-rail img {
+  -webkit-user-drag: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .inertia-rail {
+    cursor: grab;
+    touch-action: pan-y;
+  }
+
+  .inertia-rail.dragging {
+    cursor: grabbing;
+    scroll-behavior: auto;
+  }
+}
+
+.inertia-rail.edge-to-edge {
+  margin-inline: calc(-1 * var(--tv-gutter));
+  padding-inline: var(--tv-gutter);
+}
+
+.inertia-rail.edge-to-edge.fade-start {
+  --rail-fade-start: 1.5rem;
+}
+
+.inertia-rail.edge-to-edge.fade-end {
+  --rail-fade-end: 1.5rem;
+}
+
+.inertia-rail.edge-to-edge:is(.fade-start, .fade-end) {
+  mask-image: linear-gradient(to right,
+      transparent,
+      black var(--rail-fade-start, 0px),
+      black calc(100% - var(--rail-fade-end, 0px)),
+      transparent);
+}
+
+.compact .mobile-tab-links[data-sliding-pill]::before {
+  transform: translateX(calc(var(--tab-travel) - (var(--pill-x, 0px) + var(--pill-width, 0px) / 2) * 0.875)) scaleX(0.125);
+}
+
+/* Latest Episodes Responsive Grid (matching kaizoku.cx breakpoints) */
+.home-episode-grid {
+  display: grid;
+  gap: 1rem 0.875rem;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@media (min-width: 640px) {
+  .home-episode-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1.25rem 1rem;
+  }
+}
+
+@media (min-width: 1140px) {
+  .home-episode-grid {
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1600px) {
+  .home-episode-grid {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 2000px) {
+  .home-episode-grid {
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+  }
+}
+
+/* ==========================================================================
+   Mobile Floating Tab Bar (.mobile-tab-bar & .compact morph)
+   ========================================================================== */
+nav.mobile-tab-bar {
+  --tab-bar-width: 22rem;
+  --tab-inset-start: max(0.75rem, env(safe-area-inset-left, 0px));
+  --tab-inset-end: max(0.75rem, env(safe-area-inset-right, 0px));
+  --tab-expanded: min(var(--tab-bar-width),
+      calc(100vw - var(--tab-inset-start) - var(--tab-inset-end)));
+  --tab-size: 3.625rem;
+  --tab-duration: 0.34s;
+  --tab-motion: var(--tab-duration) var(--motion-ease);
+  --tab-travel: calc(var(--tab-expanded) - var(--tab-size));
+  --tab-offset: max(0px, calc((100vw - var(--tab-bar-width)) / 2 - var(--tab-inset-end)));
+  --tv-glass-blur: 28px;
+  --tv-compact-saturation: 1.55;
+  --tv-glass-tint: color-mix(in oklab, #1e1e28 74%, var(--popover));
+  --tv-glass-fill-opacity: 74%;
+  --tv-full-glass-color: color-mix(in oklab, #282834 68%, var(--popover));
+  --tv-full-glass-opacity: 68%;
+  --tv-full-glass-blur: 28px;
+  --tv-glass-stroke: rgba(255, 255, 255, 0.24);
+  --tv-glass-edge: inset 0 1px 0 rgba(255, 255, 255, 0.28), inset 0 -1px 0 rgba(255, 255, 255, 0.08);
+  --tv-shadow: 0 14px 36px rgba(0, 0, 0, 0.52);
+  background-color: color-mix(in oklab, #1a1a24 72%, transparent);
+  backdrop-filter: blur(28px) saturate(1.55);
+  -webkit-backdrop-filter: blur(28px) saturate(1.55);
+  z-index: 40;
+  inline-size: var(--tab-expanded);
+  block-size: var(--tab-size);
+  clip-path: inset(-3rem round 999px);
+  transition-property: clip-path, translate, inline-size;
+  transition-duration: var(--tab-duration), var(--tab-duration), 0s;
+  transition-timing-function: cubic-bezier(0.22, 0.87, 0.36, 0.81), var(--motion-ease);
+  border-radius: 999px;
+  padding: 0.25rem;
+  position: fixed;
+  inset-block-end: calc(max(0.625rem, env(safe-area-inset-bottom, 0px)) + var(--tv-safe-bottom, 0px));
+  inset-inline-end: calc(var(--tab-inset-end) + var(--tab-offset));
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+}
+
+html:not(.dark) nav.mobile-tab-bar {
+  --tv-glass-tint: #ffffff;
+  --tv-glass-fill-opacity: 82%;
+  --tv-full-glass-color: #ffffff;
+  --tv-full-glass-opacity: 76%;
+  --tv-glass-stroke: rgba(20, 20, 28, 0.14);
+  --tv-glass-edge: inset 0 1px 0 rgba(255, 255, 255, 0.94), inset 0 -1px 0 rgba(0, 0, 0, 0.05);
+  --tv-shadow: 0 12px 32px rgba(0, 0, 0, 0.16);
+  background-color: rgba(255, 255, 255, 0.80);
+}
+
+.mobile-tab-bar.compact {
+  inline-size: var(--tab-size);
+  translate: var(--tab-offset) 0;
+  clip-path: inset(0 0 0 calc(100% - var(--tab-size)) round 999px);
+  transition-delay: 0s, 0s, var(--tab-duration);
+  transition-timing-function: var(--motion-ease);
+}
+
+.mobile-tab-bar.search-open {
+  visibility: hidden;
+}
+
+@media (max-width: 499px) {
+  .mobile-tab-bar {
+    --tab-bar-width: 100vw;
+  }
+}
+
+@media (min-width: 900px) {
+  .mobile-tab-bar {
+    display: none;
+  }
+}
+
+.mobile-tab-links {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  width: 100%;
+  height: 100%;
+  transition: opacity 0.2s ease;
+}
+
+.mobile-tab-bar.compact .mobile-tab-links {
+  opacity: 0;
+  pointer-events: none;
+}
+
+.mobile-tab-more {
+  position: absolute;
+  inset: 0.25rem;
+  display: grid;
+  place-items: center;
+  border-radius: 999px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+
+.mobile-tab-bar.compact .mobile-tab-more {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.mobile-icon-flyout[data-state="open"] {
+  animation: mobile-flyout-open 0.28s var(--motion-ease) backwards;
+}
+
+.mobile-icon-flyout[data-state="open"]>* {
+  animation: 0.18s ease-out 65ms 1 normal backwards running mobile-flyout-content;
+}
+
+.sheet-enter {
+  animation: sheet-in 0.26s var(--motion-ease) both;
+}
+
+/* ==========================================================================
+   Watch Page Grid, Theater Mode & Custom Floating Scrollbar
+   ========================================================================== */
+.watch-layout {
+  display: grid;
+  gap: 1.5rem;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+@media (min-width: 1200px) {
+  .watch-layout {
+    grid-template-columns: minmax(0, 1fr) 24rem;
+    grid-template-areas:
+      "player ep-list"
+      "controls ep-list";
+    align-items: start;
+  }
+
+  .watch-player-area {
+    grid-area: player;
+  }
+
+  .watch-ep-area {
+    grid-area: ep-list;
+    position: sticky;
+    top: calc(var(--tv-nav-top) + var(--tv-nav-height) + 1rem);
+    max-height: calc(100dvh - var(--tv-nav-top) - var(--tv-nav-height) - 2rem);
+  }
+
+  .watch-controls-area {
+    grid-area: controls;
+  }
+
+  html[data-theater="true"] .watch-layout {
+    grid-template-areas:
+      "player player"
+      "controls ep-list";
+  }
+}
+
+.player-wrap {
+  aspect-ratio: 16 / 9;
+  transition: max-height 0.3s var(--motion-ease);
+}
+
+html[data-theater="true"] .player-wrap {
+  aspect-ratio: auto;
+  height: min(76svh, calc(56.25vw * 1.15));
+}
+
+.viewport-scrollbar {
+  position: fixed;
+  inset-block: 0.5rem;
+  inset-inline-end: 0.25rem;
+  width: 0.625rem;
+  z-index: 200;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+}
+
+.viewport-scrollbar.visible,
+.viewport-scrollbar:hover {
+  opacity: 1;
+}
+
+.viewport-scrollbar-thumb {
+  position: absolute;
+  right: 1px;
+  width: 6px;
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--foreground) 38%, transparent);
+  backdrop-filter: blur(8px);
+  pointer-events: auto;
+  cursor: grab;
+  transition:
+    width 0.15s ease,
+    background-color 0.15s ease;
+}
+
+.viewport-scrollbar-thumb:hover,
+.viewport-scrollbar-thumb.dragging {
+  width: 8px;
+  background: color-mix(in oklab, var(--foreground) 68%, transparent);
+  cursor: grabbing;
+}
+
+/* Reduced Motion Respect */
+@media (prefers-reduced-motion: reduce) {
+
+  .hz-rise,
+  .hz-fade,
+  .skeleton::after,
+  .card-rank::after,
+  .kaizoku-pulse,
+  .nav-progress {
+    animation: none !important;
+  }
+
+  .tv-card-feedback,
+  .tv-card-feedback .tv-card-image,
+  [data-sliding-pill]::before,
+  .mobile-tab-bar {
+    transition: none !important;
+  }
+}
+
+/* Native Android WebView Shell: suppress browser long-press link callouts,
+   drag previews, and accidental floating selection menus while keeping web browsers normal. */
+html[data-native-webview="true"] {
+  --tv-safe-top: 28px;
+}
+
+html[data-native-webview="true"],
+html[data-native-webview="true"] body,
+html[data-native-webview="true"] a,
+html[data-native-webview="true"] img,
+html[data-native-webview="true"] button,
+html[data-native-webview="true"] * {
+  -webkit-touch-callout: none !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-user-drag: none !important;
+}
+
+html[data-native-webview="true"] input,
+html[data-native-webview="true"] textarea,
+html[data-native-webview="true"] [contenteditable="true"] {
+  -webkit-user-select: text !important;
+  user-select: text !important;
+}
+
+/* Native overlay watch header renders seamlessly over video passing behind the top header band */
+html[data-native-watch-header="true"]:not([data-account-open="true"]) .mobile-top-header {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}

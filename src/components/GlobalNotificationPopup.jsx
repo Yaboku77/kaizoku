@@ -69,7 +69,7 @@ export default function GlobalNotificationPopup() {
       onRequestClose={handleDismiss}
     >
       <View style={styles.container}>
-        <BlurView intensity={80} tint="dark" style={StyleSheet.absoluteFill} />
+        <BlurView intensity={80} tint="dark" experimentalBlurMethod="dimezisBlurView" style={StyleSheet.absoluteFill} />
         
         <View style={styles.contentContainer}>
           <Text style={styles.title}>{notification.title || 'Notification'}</Text>

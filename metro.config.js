@@ -1,11 +1,19 @@
-// Learn more: https://docs.expo.dev/guides/customizing-metro/
+const path = require('path');
 const { getDefaultConfig } = require('expo/metro-config');
 
 const config = getDefaultConfig(__dirname);
 
-// Fix: "Out of memory: Cannot allocate Wasm memory for new instance"
-// This happens when Metro's Hermes WASM transformer exhausts Node.js memory.
-// Limiting workers reduces peak memory pressure during bundling.
-config.maxWorkers = 2;
+// Prevent OOM during bundling on constrained memory hosts
+config.maxWorkers = 1;
+
+const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const projectWebRoot = escapeRegex(path.resolve(__dirname, 'web'));
+const projectAndroidRoot = escapeRegex(path.resolve(__dirname, 'android'));
+
+// Exclude ONLY the project root web/ and android/ folders (not node_modules/*/web)
+config.resolver.blockList = [
+  new RegExp(`^${projectWebRoot}[\\\\/].*`),
+  new RegExp(`^${projectAndroidRoot}[\\\\/].*`),
+];
 
 module.exports = config;

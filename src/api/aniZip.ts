@@ -1,0 +1,86 @@
+export interface AniZipEpisode {
+  id: string;
+  episodeNumber: number;
+  absoluteEpisodeNumber: number;
+  seasonNumber: number | null;
+  name: string;
+  overview: string;
+  airDate: string | null;
+  tvdbImage: string | null;
+  runtime: number | null;
+}
+
+export interface AniZipMapping {
+  tmdbId: number | null;
+  malId: number | null;
+  titles: Record<string, string>;
+  posterImage: string | null;
+  bannerImage: string | null;
+  fanartImage: string | null;
+  episodes: AniZipEpisode[];
+  episodeCount: number;
+}
+
+const aniZipCache = new Map<number, AniZipMapping | null>();
+
+export async function fetchAniZipMapping(anilistId: number): Promise<AniZipMapping | null> {
+  if (aniZipCache.has(anilistId)) {
+    return aniZipCache.get(anilistId) ?? null;
+  }
+  try {
+    const res = await fetch(`https://api.ani.zip/mappings?anilist_id=${anilistId}`);
+    if (!res.ok) {
+      aniZipCache.set(anilistId, null);
+      return null;
+    }
+    const json = await res.json();
+    const rawId = json?.mappings?.themoviedb_id;
+    const tmdbId = rawId ? parseInt(String(rawId), 10) : null;
+    const rawMal = json?.mappings?.mal_id;
+    const malId = rawMal ? parseInt(String(rawMal), 10) : null;
+
+    const images: Array<{ coverType?: string; url?: string }> = json?.images || [];
+    const fanartImage = images.find((i) => i.coverType === 'Fanart')?.url || null;
+    const posterImage = images.find((i) => i.coverType === 'Poster')?.url || null;
+    const bannerImage = images.find((i) => i.coverType === 'Banner')?.url || null;
+
+    const rawEps = Object.values(json?.episodes || {}) as Array<any>;
+    const episodes: AniZipEpisode[] = rawEps
+      .filter((ep) => {
+        if (!ep || !ep.episode) return false;
+        const n = parseInt(String(ep.episode), 10);
+        return Number.isFinite(n) && n > 0 && /^\d+$/.test(String(ep.episode).trim());
+      })
+      .sort((a, b) => parseInt(String(a.episode), 10) - parseInt(String(b.episode), 10))
+      .map((ep) => {
+        const epNum = parseInt(String(ep.episode), 10);
+        return {
+          id: String(ep.tvdbId || ep.anidbEid || `ep-${epNum}`),
+          episodeNumber: epNum,
+          absoluteEpisodeNumber: ep.absoluteEpisodeNumber || epNum,
+          seasonNumber: ep.seasonNumber != null ? parseInt(String(ep.seasonNumber), 10) : null,
+          name: ep.title?.en || ep.title?.['x-jat'] || ep.title?.ja || `Episode ${epNum}`,
+          overview: ep.overview || ep.summary || '',
+          airDate: ep.airDate || ep.airdate || null,
+          tvdbImage: ep.image || null,
+          runtime: ep.runtime || ep.length || null,
+        };
+      });
+
+    const result: AniZipMapping = {
+      tmdbId: Number.isFinite(tmdbId) ? tmdbId : null,
+      malId: Number.isFinite(malId) ? malId : null,
+      titles: json?.titles || {},
+      posterImage,
+      bannerImage,
+      fanartImage,
+      episodes,
+      episodeCount: json?.episodeCount || episodes.length,
+    };
+    aniZipCache.set(anilistId, result);
+    return result;
+  } catch {
+    aniZipCache.set(anilistId, null);
+    return null;
+  }
+}

@@ -7,7 +7,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { fetchAnimeThreads, fetchThreadComments, saveThreadComment, saveThread } from '../api/anilist';
+import { fetchAnimeThreads, fetchThreadComments, saveThreadComment, saveThread } from '../api/anilistComments';
 
 // ─── Time ago helper
 function timeAgo(ts) {

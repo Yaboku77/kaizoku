@@ -2,7 +2,7 @@
   "expo": {
     "name": "Kaizoku",
     "slug": "kaizoku",
-    "version": "1.0.2",
+    "version": "1.5.1",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
     "icon": "./kaizoku.png",
@@ -24,7 +24,7 @@
         "backgroundColor": "#000000"
       },
       "package": "com.kaizoku.stream",
-      "versionCode": 2
+      "versionCode": 3
     },
     "plugins": [
       [
