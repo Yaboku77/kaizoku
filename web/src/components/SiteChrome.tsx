@@ -32,6 +32,7 @@ import {
   DiscoverIcon,
   DubIcon,
   HistoryIcon,
+  GuestIcon,
   HomeIcon,
   KaizokuCatIcon,
   KaizokuWordmark,
@@ -39,18 +40,16 @@ import {
   SubIcon,
 } from './kaizokuIcons';
 import { SlidingPill } from './ui/SlidingPill';
-import { isNativeWebView, onNativeEvent, postNative } from '../lib/nativeBridge';
+import { isDesktopApp, isNativeWebView, onNativeEvent, postNative } from '../lib/nativeBridge';
 
 function HeaderProfileAvatar({
   user,
   anilistUser,
   sizeClass = 'size-7',
-  signedOutFallback = 'cat',
 }: {
   user: { username: string; avatarColor: string; avatarUrl?: string | null } | null;
   anilistUser: { name: string; avatar?: { large?: string; medium?: string } } | null;
   sizeClass?: string;
-  signedOutFallback?: 'cat' | 'login';
 }) {
   const [imgError, setImgError] = useState(false);
   const rawAvatar = user?.avatarUrl || anilistUser?.avatar?.medium || null;
@@ -80,10 +79,7 @@ function HeaderProfileAvatar({
       </span>
     );
   }
-  if (signedOutFallback === 'login') {
-    return <LogIn className="size-[1.125rem]" />;
-  }
-  return <KaizokuCatIcon className="size-[1.125rem]" />;
+  return <GuestIcon className={sizeClass} />;
 }
 
 export function SiteHeader() {
@@ -368,6 +364,7 @@ export function SiteHeader() {
     navigate(trimmed ? `/search?q=${encodeURIComponent(trimmed)}` : '/search');
   };
 
+  const desktopApp = isDesktopApp();
   const toggleNavMode = () => {
     updateSettings(
       { navPosition: isSideNav ? 'top' : 'side' },
@@ -378,10 +375,10 @@ export function SiteHeader() {
   return (
     <>
       {/* ============================================================
-          DESKTOP NAVIGATION (>=900px) — Floating Top Pill or Side Rail
+          DESKTOP NAVIGATION — Floating Top Pill or Side Rail
          ============================================================ */}
       <header
-        className={`site-chrome hidden min-[900px]:flex fixed z-40 pointer-events-none transition-all duration-300 ${compact ? 'compact' : ''
+        className={`site-chrome ${desktopApp ? 'flex' : 'hidden min-[900px]:flex'} fixed z-40 pointer-events-none transition-all duration-300 ${compact ? 'compact' : ''
           } ${isSideNav
             ? 'inset-x-0 top-[var(--tv-nav-top)] items-start justify-center px-[var(--tv-gutter)]'
             : 'inset-x-0 top-[var(--tv-nav-top)] items-center justify-between gap-3 px-[var(--tv-gutter)]'
@@ -399,7 +396,7 @@ export function SiteHeader() {
               title="kaizoku home"
               className="tv-control grid size-10 place-items-center rounded-full hover:bg-accent/70"
             >
-              <KaizokuCatIcon className="size-6" />
+              <KaizokuCatIcon className="size-7" />
             </Link>
 
             <div className="h-px w-6 bg-border" />
@@ -545,7 +542,6 @@ export function SiteHeader() {
                 user={user}
                 anilistUser={anilistUser}
                 sizeClass="size-7"
-                signedOutFallback="login"
               />
             </button>
           </aside>
@@ -736,7 +732,6 @@ export function SiteHeader() {
                 user={user}
                 anilistUser={anilistUser}
                 sizeClass="size-7"
-                signedOutFallback="login"
               />
             </button>
           </div>
@@ -877,9 +872,10 @@ export function SiteHeader() {
       </header>
 
       {/* ============================================================
-          MOBILE TOP HEADER (<900px) — Transparent Floating Controls
+          MOBILE TOP HEADER (<900px) — Hidden on Desktop
          ============================================================ */}
-      <header className="mobile-top-header min-[900px]:hidden fixed inset-x-0 top-[calc(0.5rem+max(var(--tv-safe-top,0px),env(safe-area-inset-top,0px)))] z-40 flex items-center justify-between px-[var(--tv-gutter)] pointer-events-none">
+      {!desktopApp && (
+        <header className="mobile-top-header min-[900px]:hidden fixed inset-x-0 top-[calc(0.5rem+max(var(--tv-safe-top,0px),env(safe-area-inset-top,0px)))] z-40 flex items-center justify-between px-[var(--tv-gutter)] pointer-events-none">
         <div className="pointer-events-auto flex items-center gap-2">
           {location.pathname !== '/' && (
             <button
@@ -934,7 +930,6 @@ export function SiteHeader() {
               user={user}
               anilistUser={anilistUser}
               sizeClass="size-7"
-              signedOutFallback="cat"
             />
           </button>
 
@@ -1159,17 +1154,19 @@ export function SiteHeader() {
 
                   {detailSection === 'watching' && (
                     <div className="space-y-3 text-xs">
-                      <label className="flex items-center justify-between py-1">
-                        <span className="font-semibold">Pin player on mobile</span>
-                        <input
-                          type="checkbox"
-                          checked={settings.pinPlayerOnMobile}
-                          onChange={(e) =>
-                            updateSettings({ pinPlayerOnMobile: e.target.checked })
-                          }
-                          className="accent-primary size-4"
-                        />
-                      </label>
+                      {!isDesktopApp() && (
+                        <label className="flex items-center justify-between py-1">
+                          <span className="font-semibold">Pin player on mobile</span>
+                          <input
+                            type="checkbox"
+                            checked={settings.pinPlayerOnMobile}
+                            onChange={(e) =>
+                              updateSettings({ pinPlayerOnMobile: e.target.checked })
+                            }
+                            className="accent-primary size-4"
+                          />
+                        </label>
+                      )}
                       <label className="flex items-center justify-between py-1">
                         <span className="font-semibold">Auto-skip intro / outro</span>
                         <input
@@ -1189,11 +1186,12 @@ export function SiteHeader() {
           )}
         </div>
       </header>
+      )}
 
       {/* ============================================================
           MOBILE FULLSCREEN SEARCH OVERLAY
          ============================================================ */}
-      {mobileSearchOpen && (
+      {!desktopApp && mobileSearchOpen && (
         <div
           id="mobile-search"
           role="dialog"
@@ -1303,7 +1301,7 @@ export function SiteHeader() {
       {/* ============================================================
           MOBILE FLOATING BOTTOM TAB BAR (<900px) with Scroll Morph
          ============================================================ */}
-      {!location.pathname.startsWith('/watch') && (
+      {!desktopApp && !location.pathname.startsWith('/watch') && (
         <div ref={mobileBrowseRef}>
           {mobileBrowseOpen && !mobileCompactBar && (
             <div

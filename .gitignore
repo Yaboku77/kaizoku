@@ -3,11 +3,16 @@ node_modules/
 dist/
 npm-debug.*
 *.jks
+*.keystore
 *.p8
 *.p12
 *.key
 *.mobileprovision
 *.orig.*
+*.apk
+*.aab
+keystore.properties
+signing.properties
 veda
 .idea/
 .vscode/
@@ -17,4 +22,3 @@ veda
 android/
 ios/
 src/data/env.js
-*.jks

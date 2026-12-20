@@ -220,6 +220,7 @@ export interface WatchlistEntry {
   score: number;
   favorite: boolean;
   notes?: string;
+  fromAniList?: boolean;
   updatedAt: number;
 }
 

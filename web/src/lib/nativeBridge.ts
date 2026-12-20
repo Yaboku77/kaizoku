@@ -12,6 +12,15 @@ const pendingRequests = new Map<
 const listeners = new Map<string, Set<NativeListener>>();
 let reqSeq = 0;
 
+export function isDesktopApp(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    (Boolean((window as unknown as { __kaizokuDesktop?: unknown }).__kaizokuDesktop) ||
+      (typeof document !== 'undefined' &&
+        document.documentElement.hasAttribute('data-desktop-app')))
+  );
+}
+
 export function isNativeWebView(): boolean {
   return (
     typeof window !== 'undefined' &&
@@ -99,7 +108,7 @@ export function applyNativeChromeVars(vars: {
 
 // Install global handler invoked by React Native WebView.injectJavaScript
 if (typeof window !== 'undefined') {
-  if (isNativeWebView() && typeof document !== 'undefined') {
+  if (isNativeWebView() && !isDesktopApp() && typeof document !== 'undefined') {
     document.documentElement.setAttribute('data-native-webview', 'true');
     const isEditableTarget = (target: EventTarget | null) => {
       const el = target as HTMLElement | null;

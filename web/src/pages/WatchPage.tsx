@@ -33,6 +33,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { toast } from 'sonner';
+import { YouTubeEmbed } from '../components/YouTubeEmbed';
 import {
   fetchAnimeDetail,
   fetchAnimeSeasonsChain,
@@ -55,6 +56,8 @@ import {
   type WatchCommentRow,
 } from '../components/WatchComments';
 import { SlidingPill } from '../components/ui/SlidingPill';
+import { useEpisodeCatalog } from '../hooks/useEpisodeCatalog';
+import { nearestEpisode } from '../../../src/api/episodeAvailability';
 import { useApp } from '../context/AppContext';
 import {
   bridgeCall,
@@ -63,6 +66,15 @@ import {
   postNative,
 } from '../lib/nativeBridge';
 import type { AniListAnime, EpisodeListLayout, TmdbAnimeEnrichment } from '../types/anime';
+
+interface ReactionState {
+  likes: number;
+  dislikes: number;
+  userReaction: 'like' | 'dislike' | null;
+  localOnly?: boolean;
+}
+
+const emptyReactions: ReactionState = { likes: 0, dislikes: 0, userReaction: null };
 
 interface StreamUiState {
   animeId: number;
@@ -138,6 +150,7 @@ export function WatchPage() {
     setLightsOff,
     user,
     anilistUser,
+    openAuth,
     openSettings,
     settingsOpen,
     authOpen,
@@ -147,7 +160,7 @@ export function WatchPage() {
     mobileSearchOpen,
   } = useApp();
 
-  const currentEp = Math.max(1, Number(searchParams.get('ep')) || 1);
+  const requestedEp = Math.max(1, Math.floor(Number(searchParams.get('ep'))) || 1);
   const currentAudio =
     searchParams.get('audio') === 'dub' || searchParams.get('audio') === 'sub'
       ? (searchParams.get('audio') as 'sub' | 'dub')
@@ -197,11 +210,10 @@ export function WatchPage() {
   const drawerListRef = useRef<HTMLDivElement | null>(null);
 
   // Firestore Reactions
-  const [reactions, setReactions] = useState<{
-    likes: number;
-    dislikes: number;
-    userReaction: 'like' | 'dislike' | null;
-  }>({ likes: 0, dislikes: 0, userReaction: null });
+  const [reactions, setReactions] = useState<ReactionState>(emptyReactions);
+  const [reacting, setReacting] = useState(false);
+  const reactionRequest = useRef(0);
+  const pendingReaction = useRef<Promise<ReactionState> | null>(null);
 
   // Live Comments (The Anime Community primary + AniList fallback)
   const [commentSource, setCommentSource] = useState<CommentSourceMode>('community');
@@ -258,6 +270,7 @@ export function WatchPage() {
     if (!animeId) return;
     let cancelled = false;
     setLoading(true);
+    setAnime(null);
     setTmdb(null);
     setSeasons([]);
     setShowAllRelated(false);
@@ -278,6 +291,7 @@ export function WatchPage() {
           });
         }
       })
+      .catch(() => { if (!cancelled) setAnime(null); })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
@@ -296,24 +310,29 @@ export function WatchPage() {
     return () => setAmbientArtwork(null);
   }, [anime, setAmbientArtwork]);
 
-  const totalEpisodes = useMemo(() => {
-    if (!anime) return 12;
-    return Math.max(
-      1,
-      anime.episodes || anime.subCount || tmdb?.episodeCount || Math.max(currentEp, 12)
-    );
-  }, [anime, tmdb?.episodeCount, currentEp]);
+  const catalog = useEpisodeCatalog(anime?.id === animeId ? anime : null, requestedEp, currentAudio);
+  const totalEpisodes = catalog.numbers.at(-1) || 0;
+  const currentEp = nearestEpisode(catalog.numbers, requestedEp);
+  const hasPrevious = catalog.tracks.has(currentEp - 1);
+  const hasNext = catalog.tracks.has(currentEp + 1);
+
+  useEffect(() => {
+    if (!currentEp || currentEp === requestedEp) return;
+    toast('Episode ' + requestedEp + ' is unavailable. Opening episode ' + currentEp + '.');
+    setSearchParams({ ep: String(currentEp), audio: currentAudio }, { replace: true });
+  }, [currentEp, requestedEp, currentAudio, setSearchParams]);
 
   const currentTmdbEp = tmdb?.episodes[currentEp];
   const durationSeconds = (currentTmdbEp?.runtime || anime?.duration || 24) * 60;
 
   // Trigger Kaizoku native player & scrapers
   useEffect(() => {
-    if (!anime || !inNative || playerMode !== 'stream') return;
+    if (!anime || !currentEp || !inNative || playerMode !== 'stream') return;
     postNative('PLAYER_OPEN', {
       anime,
       episode: currentEp,
       totalEpisodes,
+      episodeNumbers: catalog.numbers,
       audio: currentAudio,
       preferredServer: settings.preferredProvider,
       episodeTitle: currentTmdbEp?.name || `Episode ${currentEp}`,
@@ -328,8 +347,7 @@ export function WatchPage() {
   }, [anime?.id, currentEp, currentAudio, inNative, playerMode]);
 
   useEffect(() => {
-    if (!anime || !inNative || playerMode !== 'stream') return;
-    if (!tmdb && !currentTmdbEp) return;
+    if (!anime || !currentEp || !inNative || playerMode !== 'stream') return;
     postNative('PLAYER_SESSION_META', {
       animeLogoUrl: tmdb?.logoUrl || null,
       episodeTitle: currentTmdbEp?.name || `Episode ${currentEp}`,
@@ -339,8 +357,9 @@ export function WatchPage() {
         anime.bannerImage ||
         anime.coverImage.large,
       totalEpisodes,
+      episodeNumbers: catalog.numbers,
     });
-  }, [anime?.id, currentEp, tmdb, currentTmdbEp, totalEpisodes, inNative, playerMode]);
+  }, [anime?.id, currentEp, tmdb, currentTmdbEp, totalEpisodes, catalog.numbers, inNative, playerMode]);
 
   useEffect(() => {
     if (!inNative) return;
@@ -375,7 +394,7 @@ export function WatchPage() {
 
   // Let native overlay render the floating Watch mobile header directly over scrolling stream
   useEffect(() => {
-    if (!inNative || loading || !anime || playerMode !== 'stream' || isObscured || nativeStream.isMinimized) {
+    if (!inNative || loading || !anime || !currentEp || playerMode !== 'stream' || isObscured || nativeStream.isMinimized) {
       document.documentElement.removeAttribute('data-native-watch-header');
       return;
     }
@@ -392,11 +411,15 @@ export function WatchPage() {
       window.removeEventListener('resize', syncHeaderAttr);
       document.documentElement.removeAttribute('data-native-watch-header');
     };
-  }, [inNative, loading, anime, playerMode, isObscured, nativeStream.isMinimized]);
+  }, [inNative, loading, anime, currentEp, playerMode, isObscured, nativeStream.isMinimized]);
 
   // Sync exact .player-wrap coordinates cleanly (and stream 60fps scroll top when non-sticky)
   useEffect(() => {
-    if (!inNative || loading || !anime) return;
+    if (!inNative) return;
+    if (loading || !anime || !currentEp) {
+      postNative('PLAYER_LAYOUT', { visible: false, obscured: true });
+      return;
+    }
 
     let rafId = 0;
     let settleTimer = 0;
@@ -498,6 +521,7 @@ export function WatchPage() {
     inNative,
     loading,
     anime?.id,
+    currentEp,
     tmdb,
     nativeStream.isLoading,
     nativeStream.currentServer,
@@ -519,50 +543,58 @@ export function WatchPage() {
   }, [inNative]);
 
   useEffect(() => {
-    if (!anime) return;
+    if (!anime || !currentEp) return;
     recordHistory(anime, currentEp, 0, durationSeconds, currentAudio);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [anime?.id, currentEp, currentAudio]);
 
-  const reactionActorUid =
-    user?.uid ||
-    (anilistUser
-      ? anilistUser.id
-        ? `anilist_${anilistUser.id}`
-        : `anilist_${String(anilistUser.name || 'user').toLowerCase()}`
-      : tacUser?.userID
-        ? `tac_${tacUser.userID}`
-        : null);
+  // The native host verifies the account. Web profile changes only trigger a refresh.
+  const reactionActorUid = user?.uid || anilistUser?.id || anilistUser?.name || tacUser?.userID;
 
-  // Firestore Reactions
   useEffect(() => {
-    if (!animeId || !inNative) return;
-    let cancelled = false;
-    bridgeCall<any>('FIRESTORE_GET_REACTIONS', {
-      animeId,
-      ...(tacUser?.userID
-        ? { tacUser: { userID: tacUser.userID, username: tacUser.username } }
-        : {}),
-    })
-      .then((res) => {
-        if (!cancelled && res) {
-          setReactions({
-            likes: res.likes || 0,
-            dislikes: res.dislikes || 0,
-            userReaction: res.userReaction || null,
-          });
-        }
-      })
-      .catch(() => { });
-    return () => {
-      cancelled = true;
+    if (!animeId) return;
+    if (!inNative) {
+      if (!reactionActorUid) {
+        setReactions(emptyReactions);
+        return;
+      }
+      try {
+        const stored = localStorage.getItem(`kaizoku_web_rx_${reactionActorUid}_${animeId}`);
+        const rx = stored === 'like' || stored === 'dislike' ? stored : null;
+        setReactions({
+          likes: Number(rx === 'like'),
+          dislikes: Number(rx === 'dislike'),
+          userReaction: rx,
+          localOnly: true,
+        });
+      } catch {
+        setReactions(emptyReactions);
+      }
+      return;
+    }
+    const request = ++reactionRequest.current;
+    setReactions(emptyReactions);
+    const refresh = async () => {
+      // The profile may finish loading while the first tap is being saved.
+      await pendingReaction.current?.catch(() => {});
+      if (request !== reactionRequest.current) return;
+      const state = await bridgeCall<ReactionState>('FIRESTORE_GET_REACTIONS', { animeId });
+      if (request === reactionRequest.current) setReactions(state);
     };
-  }, [animeId, inNative, reactionActorUid, tacUser?.userID, tacUser?.username]);
+    void refresh().catch(() => {});
+    return () => {
+      reactionRequest.current++;
+    };
+  }, [animeId, inNative, reactionActorUid]);
 
   const toTacSortBy = (mode: CommentSortMode) =>
     mode === 'best' ? 'Best' : mode === 'newest' ? 'New' : mode === 'oldest' ? 'Old' : 'Top';
 
-  const loadComments = async (page = 1, append = false) => {
+  const loadComments = async (
+    page = 1,
+    append = false,
+    fallbackThreadId?: number | null
+  ) => {
     if (!animeId) return;
     if (append) setCommentsLoadingMore(true);
     else setCommentsLoading(true);
@@ -606,6 +638,7 @@ export function WatchPage() {
               animeId,
               epNum,
               page,
+              ...(fallbackThreadId ? { fallbackThreadId } : {}),
             })
           : await fetchWatchCommentsWeb(animeId, epNum, page);
         const nextRows = res?.comments || [];
@@ -648,7 +681,7 @@ export function WatchPage() {
   }, [inNative]);
 
   useEffect(() => {
-    if (settings.showComments) {
+    if (currentEp && settings.showComments) {
       void loadComments(1, false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -696,8 +729,17 @@ export function WatchPage() {
   const handleTacReaction = async (commentId: string, kind: 'like' | 'dislike') => {
     if (!inNative) return;
     if (!tacUser) {
-      toast('Log in to The Anime Community to vote');
-      void bridgeCall('TAC_OPEN_AUTH', { mode: 'login' }).catch(() => {});
+      if (anilistUser) {
+        toast('Community votes require a Community login', {
+          action: {
+            label: 'Use AniList',
+            onClick: () => setCommentSource('anilist'),
+          },
+        });
+      } else {
+        toast('Log in to The Anime Community to vote');
+        void bridgeCall('TAC_OPEN_AUTH', { mode: 'login' }).catch(() => {});
+      }
       return;
     }
     if (!tacUser.emailVerified) {
@@ -844,9 +886,13 @@ export function WatchPage() {
   };
 
   const handleDeleteComment = async (commentId: string) => {
-    if (!inNative || commentSource !== 'community') return;
+    if (!inNative) return;
     try {
-      await bridgeCall('TAC_DELETE_COMMENT', { commentId });
+      if (commentSource === 'community') {
+        await bridgeCall('TAC_DELETE_COMMENT', { commentId });
+      } else {
+        await bridgeCall('COMMENTS_DELETE', { commentId });
+      }
       setComments((prev) =>
         updateCommentInTree(prev, commentId, (row) => ({
           ...row,
@@ -886,34 +932,57 @@ export function WatchPage() {
   };
 
   const handleToggleReaction = async (kind: 'like' | 'dislike') => {
-    if (!inNative) return;
-    if (!reactionActorUid) {
-      toast('Sign in to react to this anime');
+    if (!inNative) {
+      if (!reactionActorUid) {
+        toast('Sign in to react to this anime', {
+          action: { label: 'Sign in', onClick: () => openAuth('signin') },
+        });
+        return;
+      }
+      const nextReaction = reactions.userReaction === kind ? null : kind;
+      try {
+        const key = `kaizoku_web_rx_${reactionActorUid}_${animeId}`;
+        if (nextReaction) localStorage.setItem(key, nextReaction);
+        else localStorage.removeItem(key);
+      } catch {
+        // Ignore storage errors
+      }
+      setReactions({
+        likes: Number(nextReaction === 'like'),
+        dislikes: Number(nextReaction === 'dislike'),
+        userReaction: nextReaction,
+        localOnly: true,
+      });
       return;
     }
+    if (pendingReaction.current) return;
+    const request = reactionRequest.current;
+    setReacting(true);
     try {
-      const res = await bridgeCall<any>('FIRESTORE_TOGGLE_REACTION', {
+      pendingReaction.current = bridgeCall<ReactionState>('FIRESTORE_TOGGLE_REACTION', {
         animeId,
         animeTitle: anime ? getDisplayTitle(anime, settings.titleLanguage) : 'Anime',
         reaction: kind,
-        ...(tacUser?.userID
-          ? { tacUser: { userID: tacUser.userID, username: tacUser.username } }
-          : {}),
       });
-      if (res) {
-        setReactions({
-          likes: res.likes ?? reactions.likes,
-          dislikes: res.dislikes ?? reactions.dislikes,
-          userReaction: res.userReaction ?? null,
-        });
+      const state = await pendingReaction.current;
+      if (request === reactionRequest.current) {
+        reactionRequest.current++;
+        setReactions(state);
       }
-    } catch (err: any) {
-      const msg = String(err?.message || '');
-      if (/sign in/i.test(msg)) {
-        toast(msg);
+      if (state.localOnly && state.userReaction) {
+        toast('Reaction saved on this device only');
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message === 'Sign in to react to this anime') {
+        toast(err.message, {
+          action: { label: 'Sign in', onClick: () => openAuth('signin') },
+        });
       } else {
         toast.error('Failed to update reaction');
       }
+    } finally {
+      pendingReaction.current = null;
+      setReacting(false);
     }
   };
 
@@ -957,7 +1026,7 @@ export function WatchPage() {
     }
     setPostingComment(true);
     try {
-      await bridgeCall('COMMENTS_POST', {
+      const res = await bridgeCall<{ ok: boolean; threadId?: number }>('COMMENTS_POST', {
         animeId,
         animeTitle: anime ? getDisplayTitle(anime, settings.titleLanguage) : 'Anime',
         epNum: commentScope === 'episode' ? currentEp : null,
@@ -965,10 +1034,12 @@ export function WatchPage() {
         text: spoilerTag ? `~!\n${trimmed}\n!~` : trimmed,
         parentCommentId: replyingTo?.id || undefined,
       });
+      const nextThreadId = res?.threadId || threadId;
+      if (nextThreadId) setThreadId(nextThreadId);
       setCommentText('');
       setSpoilerTag(false);
       setReplyingTo(null);
-      await loadComments();
+      await loadComments(1, false, nextThreadId);
       toast.success('Comment posted');
     } catch (err: any) {
       toast.error(err?.message || 'Failed to post comment');
@@ -998,7 +1069,7 @@ export function WatchPage() {
   }, [watchlist, history, anime?.id]);
 
   const episodeNumbers = useMemo(() => {
-    let arr = Array.from({ length: totalEpisodes }, (_, i) => i + 1);
+    let arr = catalog.numbers.slice();
     const q = epSearch.trim().toLowerCase();
     if (q) {
       arr = arr.filter((ep) => {
@@ -1011,7 +1082,7 @@ export function WatchPage() {
       });
     }
     return epSort === 'desc' ? arr.reverse() : arr;
-  }, [totalEpisodes, epSort, epSearch, tmdb, anime]);
+  }, [catalog.numbers, epSort, epSearch, tmdb, anime]);
 
   const cycleEpisodeView = () => {
     const order: EpisodeListLayout[] = ['grid', 'compact', 'image'];
@@ -1020,15 +1091,14 @@ export function WatchPage() {
   };
 
   const selectEpisode = (epNum: number) => {
-    if (epNum < 1 || epNum > totalEpisodes) return;
+    if (!catalog.tracks.has(epNum)) return;
     setSearchParams({ ep: String(epNum), audio: currentAudio }, { replace: true });
     setCurrentTime(0);
     setEpDrawerOpen(false);
     setDrawerDragY(0);
-    if (anime) recordHistory(anime, epNum, 0, durationSeconds, currentAudio);
   };
 
-  if (loading) {
+  if (loading || (anime && catalog.pending)) {
     return (
       <div
         className="pt-[calc(54px+var(--tv-safe-top,0px))] pb-12 space-y-4"
@@ -1048,6 +1118,17 @@ export function WatchPage() {
         style={{ paddingInline: 'var(--tv-gutter)', marginLeft: 'var(--rail-width)' }}
       >
         Could not load anime stream details.
+      </div>
+    );
+  }
+
+  if (!currentEp) {
+    return (
+      <div className="pt-36 px-6 space-y-4 text-center">
+        <h1 className="font-semibold">{getDisplayTitle(anime, settings.titleLanguage)}</h1>
+        <p className="text-sm text-muted-foreground">No episodes are available to play right now.</p>
+        <button type="button" onClick={catalog.retry} className="tv-control rounded-full bg-secondary px-5 py-2">Check again</button>
+        <Link className="block text-sm underline" to={`/info/${anime.id}/${slugifyTitle(anime.title.romaji || 'anime')}`}>View details</Link>
       </div>
     );
   }
@@ -1097,23 +1178,13 @@ export function WatchPage() {
     nativeStream.animeId === animeId &&
     nativeStream.episode === currentEp &&
     nativeStream.audio === currentAudio;
-  const availableServers = (() => {
-    const base =
-      streamMatchesCurrent && nativeStream.servers.length > 0
-        ? nativeStream.servers
-        : currentAudio === 'sub'
-          ? ['Kaizoku 1', 'Kaizoku 2', 'Kaizoku 3', 'Hard Sub']
-          : ['Kaizoku 1', 'Kaizoku 2', 'Kaizoku 3'];
-    const withKaizoku3 = base.some((s) => s.toLowerCase() === 'kaizoku 3')
-      ? base
-      : [...base, 'Kaizoku 3'];
-    if (currentAudio === 'sub') {
-      return withKaizoku3.some((s) => s.toLowerCase() === 'hard sub')
-        ? withKaizoku3
-        : [...withKaizoku3, 'Hard Sub'];
-    }
-    return withKaizoku3.filter((s) => s.toLowerCase() !== 'hard sub');
-  })();
+  const failed = streamMatchesCurrent && Boolean(nativeStream.error);
+  const connecting = inNative && (!streamMatchesCurrent || nativeStream.isLoading);
+  const availableServers = inNative
+    ? (streamMatchesCurrent ? nativeStream.servers : [])
+    : currentAudio === 'sub'
+      ? ['Kaizoku 1', 'Kaizoku 2', 'Kaizoku 3', 'Hard Sub']
+      : ['Kaizoku 1', 'Kaizoku 2', 'Kaizoku 3'];
   const candidateServer =
     (streamMatchesCurrent ? nativeStream.currentServer : '') ||
     normalizedPrefProvider ||
@@ -1199,8 +1270,8 @@ export function WatchPage() {
             : tmdbEp?.overview ||
             (tmdbEp?.runtime ? `${tmdbEp.runtime} min` : `Watch Episode ${ep}`);
           const airLabel = formatEpDate(tmdbEp?.airDate);
-          const hasSub = !anime.subCount || ep <= anime.subCount;
-          const hasDub = Boolean(anime.dubCount && ep <= anime.dubCount);
+          const hasSub = catalog.tracks.get(ep)?.sub;
+          const hasDub = catalog.tracks.get(ep)?.dub;
 
           return (
             <button
@@ -1275,6 +1346,9 @@ export function WatchPage() {
 
   return (
     <>
+      {settings.pinPlayerOnMobile && (
+        <div aria-hidden="true" className="fixed inset-x-0 top-0 z-[39] h-[calc(54px+var(--tv-safe-top,0px))] bg-background pointer-events-none min-[900px]:hidden" />
+      )}
       {lightsOff && (
         <div
           onClick={() => setLightsOff(false)}
@@ -1309,12 +1383,12 @@ export function WatchPage() {
             >
               {playerMode === 'trailer' && anime.trailer?.id ? (
                 <>
-                  <iframe
-                    src={`https://www.youtube.com/embed/${anime.trailer.id}?autoplay=1&rel=0`}
+                  <YouTubeEmbed
+                    videoId={anime.trailer.id}
                     title={`${title} Official Trailer`}
-                    allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
-                    allowFullScreen
-                    className="h-full w-full border-0"
+                    autoplay
+                    fallbackMode="card"
+                    fallbackPosterUrl={bgArt}
                   />
                   <button
                     type="button"
@@ -1381,7 +1455,7 @@ export function WatchPage() {
               <div>
                 <h2 className="text-sm font-bold">Episodes</h2>
                 <p className="text-[0.6875rem] text-muted-foreground tabular-nums">
-                  {totalEpisodes} available · EP {currentEp} active
+                  {catalog.numbers.length} available · EP {currentEp} active
                 </p>
               </div>
               <div className="flex items-center gap-1">
@@ -1460,18 +1534,18 @@ export function WatchPage() {
                   <p className="text-[0.6875rem] text-muted-foreground tabular-nums">
                     {formatMediaFormat(anime.format)}
                     {anime.seasonYear ? ` · ${anime.seasonYear}` : ''}
-                    {` · CC ${anime.subCount || totalEpisodes}`}
-                    {anime.dubCount ? ` · Mic ${anime.dubCount}` : ''}
+                    {` · CC ${catalog.subCount}`}
+                    {catalog.dubCount ? ` · Mic ${catalog.dubCount}` : ''}
                     {anime.status ? ` · ${formatMediaStatus(anime.status)}` : ''}
                   </p>
 
                   <div className="flex flex-wrap items-center gap-2 pt-0.5 text-[0.6875rem]">
-                    <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-400 tabular-nums">
+                    <span className={`inline-flex items-center gap-1.5 font-semibold tabular-nums ${failed ? 'text-red-400' : 'text-emerald-400'}`}>
                       <span
-                        className={`size-1.5 rounded-full ${nativeStream.isLoading ? 'bg-amber-400 animate-pulse' : 'bg-emerald-400'
+                        className={`size-1.5 rounded-full ${connecting ? 'bg-amber-400 animate-pulse' : 'bg-current'
                           }`}
                       />
-                      {nativeStream.isLoading
+                      {failed ? 'Stream unavailable' : connecting
                         ? 'Connecting...'
                         : `Episode ${currentEp}${nativeStream.qualityHeight ? ` · ${nativeStream.qualityHeight}p` : ''
                         }`}
@@ -1523,6 +1597,7 @@ export function WatchPage() {
                 <div ref={serverRef} className="relative flex-1 min-w-0">
                   <button
                     type="button"
+                    disabled={!availableServers.length}
                     onClick={() => {
                       setMoreOpen(false);
                       setServerMenuOpen((v) => !v);
@@ -1530,7 +1605,7 @@ export function WatchPage() {
                     className="tv-control tv-glass tv-compact-glass flex h-9 w-full items-center justify-center gap-1.5 rounded-full px-3 text-xs font-semibold cursor-pointer"
                   >
                     <Zap className="size-3.5 shrink-0" />
-                    <span className="truncate">{activeServerName}</span>
+                    <span className="truncate">{availableServers.length ? activeServerName : nativeStream.error ? 'Unavailable' : 'Connecting...'}</span>
                     <ChevronDown
                       className={`size-3.5 shrink-0 transition-transform ${serverMenuOpen ? 'rotate-180' : ''
                         }`}
@@ -1571,6 +1646,8 @@ export function WatchPage() {
                   type="button"
                   onClick={() => void handleToggleReaction('like')}
                   aria-label="Like"
+                  aria-pressed={reactions.userReaction === 'like'}
+                  disabled={reacting}
                   className={`tv-control inline-flex h-9 items-center gap-1 rounded-full px-2.5 text-xs font-semibold cursor-pointer shrink-0 ${reactions.userReaction === 'like'
                       ? 'bg-primary text-primary-foreground'
                       : 'tv-glass tv-compact-glass'
@@ -1584,6 +1661,8 @@ export function WatchPage() {
                   type="button"
                   onClick={() => void handleToggleReaction('dislike')}
                   aria-label="Dislike"
+                  aria-pressed={reactions.userReaction === 'dislike'}
+                  disabled={reacting}
                   className={`tv-control inline-flex h-9 items-center gap-1 rounded-full px-2.5 text-xs font-semibold cursor-pointer shrink-0 ${reactions.userReaction === 'dislike'
                       ? 'bg-destructive text-white'
                       : 'tv-glass tv-compact-glass'
@@ -1700,12 +1779,12 @@ export function WatchPage() {
             <div className="min-[1200px]:hidden tv-panel tv-watch-frosted p-1.5 flex items-center gap-1.5 rounded-full">
               <button
                 type="button"
-                disabled={currentEp <= 1}
+                disabled={!hasPrevious}
                 onClick={() => selectEpisode(currentEp - 1)}
                 className="tv-control flex h-10 items-center justify-center gap-1 rounded-full px-3.5 text-xs font-semibold hover:bg-accent disabled:opacity-35 cursor-pointer shrink-0"
               >
                 <ChevronLeft className="size-4" />
-                <span>{currentEp > 1 ? `Ep ${currentEp - 1}` : 'Prev'}</span>
+                <span>{hasPrevious ? `Ep ${currentEp - 1}` : 'Prev'}</span>
               </button>
 
               <button
@@ -1727,11 +1806,11 @@ export function WatchPage() {
 
               <button
                 type="button"
-                disabled={currentEp >= totalEpisodes}
+                disabled={!hasNext}
                 onClick={() => selectEpisode(currentEp + 1)}
                 className="tv-control flex h-10 items-center justify-center gap-1 rounded-full px-3.5 text-xs font-semibold hover:bg-accent disabled:opacity-35 cursor-pointer shrink-0"
               >
-                <span>{currentEp < totalEpisodes ? `Ep ${currentEp + 1}` : 'Next'}</span>
+                <span>{hasNext ? `Ep ${currentEp + 1}` : 'Next'}</span>
                 <ChevronRight className="size-4" />
               </button>
             </div>

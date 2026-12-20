@@ -9,11 +9,11 @@ import {
   View,
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
-import { WebView } from 'react-native-webview';
 import { BlurView } from 'expo-blur';
 import { getDisplayTitle } from '../../api/anilist';
 import { useApp } from '../../context/AppContext';
 import { kaizoku_RADII } from '../../theme/kaizokuTheme';
+import { YouTubeEmbedView } from '../YouTubeEmbedView';
 
 export function TrailerModal() {
   const { trailerAnime, setTrailerAnime, settings, palette } = useApp();
@@ -73,13 +73,17 @@ export function TrailerModal() {
 
           <View style={styles.videoWrap}>
             {isYouTube ? (
-              <WebView
-                source={{ uri: `https://www.youtube.com/embed/${trailer.id}?autoplay=1&rel=0` }}
-                style={{ flex: 1, backgroundColor: '#000' }}
-                allowsFullscreenVideo
-                allowsInlineMediaPlayback
-                mediaPlaybackRequiresUserAction={false}
-                javaScriptEnabled
+              <YouTubeEmbedView
+                videoId={trailer.id!}
+                title={`${title} trailer`}
+                autoplay
+                fallbackMode="card"
+                fallbackPosterUrl={
+                  trailerAnime.bannerImage ||
+                  trailerAnime.coverImage?.extraLarge ||
+                  trailerAnime.coverImage?.large ||
+                  null
+                }
               />
             ) : (
               <View style={styles.empty}>

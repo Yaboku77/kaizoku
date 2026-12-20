@@ -29,6 +29,8 @@ import { AnimeCard } from '../components/AnimeCard';
 import { DubIcon, SubIcon } from '../components/kaizokuIcons';
 import { CustomSelect } from '../components/ui/CustomSelect';
 import { SlidingPill } from '../components/ui/SlidingPill';
+import { useEpisodeCatalog } from '../hooks/useEpisodeCatalog';
+import { nearestEpisode } from '../../../src/api/episodeAvailability';
 import { useApp } from '../context/AppContext';
 import type { AniListAnime, TmdbAnimeEnrichment } from '../types/anime';
 
@@ -69,6 +71,7 @@ export function InfoPage() {
     if (!animeId) return;
     let cancelled = false;
     setLoading(true);
+    setAnime(null);
     setTmdb(null);
     fetchAnimeDetail(animeId)
       .then((res) => {
@@ -79,6 +82,7 @@ export function InfoPage() {
           });
         }
       })
+      .catch(() => { if (!cancelled) setAnime(null); })
       .finally(() => {
         if (!cancelled) setLoading(false);
       });
@@ -101,27 +105,20 @@ export function InfoPage() {
     return () => setAmbientArtwork(null);
   }, [anime, tmdb?.backdropUrl, setAmbientArtwork]);
 
-  const totalEpisodes = useMemo(() => {
-    if (!anime) return 12;
-    return anime.episodes || anime.subCount || 12;
-  }, [anime]);
-
+  const watchedUpTo = history.find(h => h.anime.id === animeId)?.episode ?? 0;
+  const catalog = useEpisodeCatalog(anime?.id === animeId ? anime : null, watchedUpTo || 1);
+  const totalEpisodes = catalog.numbers.length;
+  const startEpisode = nearestEpisode(catalog.numbers, watchedUpTo || 1);
   const episodeRanges = useMemo(() => {
-    const chunk = 24;
-    const out: Array<{ label: string; start: number; end: number }> = [];
-    for (let s = 1; s <= totalEpisodes; s += chunk) {
-      const e = Math.min(totalEpisodes, s + chunk - 1);
-      out.push({ label: `Episodes ${s}–${e}`, start: s, end: e });
+    const ranges = [];
+    for (let i = 0; i < catalog.numbers.length; i += 24) {
+      const list = catalog.numbers.slice(i, i + 24);
+      ranges.push({ label: 'Episodes ' + list[0] + ' to ' + list[list.length - 1], list });
     }
-    return out;
-  }, [totalEpisodes]);
-
-  const visibleEpisodes = useMemo(() => {
-    const range = episodeRanges[epRangeIdx] || { start: 1, end: totalEpisodes };
-    const list: number[] = [];
-    for (let n = range.start; n <= range.end; n++) list.push(n);
-    return epSort === 'desc' ? list.reverse() : list;
-  }, [episodeRanges, epRangeIdx, epSort, totalEpisodes]);
+    return ranges;
+  }, [catalog.numbers]);
+  const range = episodeRanges[epRangeIdx] || episodeRanges[0];
+  const visibleEpisodes = epSort === 'desc' ? range?.list.slice().reverse() || [] : range?.list || [];
 
   if (loading) {
     return (
@@ -154,7 +151,6 @@ export function InfoPage() {
     anime.coverImage.extraLarge ||
     anime.coverImage.large ||
     '';
-  const watchedUpTo = history.find((h) => h.anime.id === anime.id)?.episode ?? 0;
   const recommendations =
     anime.recommendations?.nodes
       .map((n) => n.mediaRecommendation)
@@ -211,7 +207,7 @@ export function InfoPage() {
             <ul className="anime-hero-metadata justify-center min-[680px]:justify-start">
               {anime.seasonYear && <li>{anime.seasonYear}</li>}
               {anime.format && <li>{formatMediaFormat(anime.format)}</li>}
-              <li>{totalEpisodes} episodes</li>
+              {!catalog.pending && <li>{totalEpisodes} available</li>}
               {anime.status && (
                 <li className="inline-flex items-center gap-1.5">
                   <span
@@ -225,14 +221,14 @@ export function InfoPage() {
             </ul>
 
             <div className="flex flex-wrap items-center justify-center min-[680px]:justify-start gap-2">
-              {anime.subCount ? (
+              {catalog.subCount ? (
                 <span className="tv-metadata-pill tv-nav-glass">
-                  <SubIcon className="size-3" /> {anime.subCount} Sub
+                  <SubIcon className="size-3" /> {catalog.subCount} Sub
                 </span>
               ) : null}
-              {anime.dubCount ? (
+              {catalog.dubCount ? (
                 <span className="tv-metadata-pill tv-nav-glass">
-                  <DubIcon className="size-3" /> {anime.dubCount} Dub
+                  <DubIcon className="size-3" /> {catalog.dubCount} Dub
                 </span>
               ) : null}
               {anime.genres?.slice(0, 4).map((g) => (
@@ -248,13 +244,18 @@ export function InfoPage() {
 
             {/* Action Buttons */}
             <div className="info-actions flex flex-wrap items-center justify-center min-[680px]:justify-start gap-2.5 pt-1">
-              <Link
-                to={`/watch/${anime.id}/${slug}?ep=${watchedUpTo || 1}&audio=${settings.defaultAudio}`}
+              {startEpisode ? <Link
+                to={`/watch/${anime.id}/${slug}?ep=${startEpisode}&audio=${settings.defaultAudio}`}
                 className="tv-control inline-flex h-11 items-center gap-2 rounded-full bg-white px-6 text-sm font-semibold text-[#080808] shadow-md transition-colors hover:bg-white/90"
               >
                 <Play className="size-4 fill-current" />
-                <span>{watchedUpTo ? `Resume EP ${watchedUpTo}` : 'Play EP 1'}</span>
-              </Link>
+                <span>{watchedUpTo === startEpisode ? 'Resume' : 'Play'} EP {startEpisode}</span>
+              </Link> : (
+                <button type="button" disabled={catalog.pending} onClick={catalog.retry}
+                  className="tv-control h-11 rounded-full bg-secondary px-4 text-sm">
+                  {catalog.pending ? 'Checking episodes...' : 'No streams available. Retry'}
+                </button>
+              )}
 
               <AddToListButton anime={anime} variant="pill" />
 
@@ -484,6 +485,11 @@ export function InfoPage() {
               </button>
             </div>
 
+            {!visibleEpisodes.length && (
+              <p className="text-sm text-muted-foreground">
+                {catalog.pending ? 'Checking available streams...' : 'No episodes available to play yet.'}
+              </p>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
               {visibleEpisodes.map((epNum) => {
                 const tmdbEp = tmdb?.episodes[epNum];
@@ -539,7 +545,7 @@ export function InfoPage() {
                       <p className="text-[0.6875rem] text-muted-foreground flex flex-wrap items-center gap-1.5">
                         <span>{epRuntime} min</span>
                         {tmdbEp?.airDate && <span>· {tmdbEp.airDate}</span>}
-                        <span>· Sub{(anime.dubCount ?? 0) >= epNum ? ' & Dub' : ''}</span>
+                        <span>{[catalog.tracks.get(epNum)?.sub && 'Sub', catalog.tracks.get(epNum)?.dub && 'Dub'].filter(Boolean).join(' & ')}</span>
                       </p>
                       {epOverview && (
                         <p className="line-clamp-2 text-xs leading-relaxed text-muted-foreground">

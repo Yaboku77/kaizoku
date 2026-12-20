@@ -15,17 +15,34 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { signInAnonymously } from 'firebase/auth';
 import { WebView } from 'react-native-webview';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { accountStorageKey } from '../api/firebaseLibrary';
+import { checkEpisodeTracks, getEpisodeCatalog } from '../api/kaizokuApi';
+import { createReactionStore } from '../api/deviceReaction';
 import {
+  createCommunityThread,
   fetchAnimeThreads,
+  fetchCommunityThreads,
   fetchThreadCommentsPage,
-  fetchViewer,
   saveThread,
   saveThreadComment,
   toggleThreadCommentLike,
+  toggleThreadLike,
 } from '../api/anilistComments';
+import {
+  deleteAniListThreadComment,
+  deleteAniListWatchlistEntry,
+  extractAniListToken,
+  fetchAniListViewerProfile,
+  fetchAniListWatchlist,
+  saveAniListWatchlistEntry,
+  syncAniListEpisodeProgress,
+} from '../api/anilistSync';
 import {
   clearHistoryFromCloud,
   deleteHistoryItemFromCloud,
+  getHistoryFromCloud,
+  getListFromCloud,
+  getSettingsFromCloud,
   getReactionState,
   removeFromListCloud,
   saveListToCloud,
@@ -60,6 +77,16 @@ function sanitizeUser(u: any) {
   };
 }
 
+const accountMessages = new Set([
+  'READ_ACCOUNT_CACHE', 'READ_FIREBASE_LIBRARY', 'SYNC_SETTINGS', 'SYNC_WATCHLIST',
+  'SYNC_HISTORY', 'REMOVE_WATCHLIST_ITEM', 'REMOVE_HISTORY_ITEM', 'CLEAR_HISTORY',
+]);
+
+function currentAccountUid() {
+  const user = auth.currentUser;
+  return user && !user.isAnonymous ? user.uid : null;
+}
+
 function buildAniListActorUid(al: any): string | null {
   if (!al || typeof al !== 'object') return null;
   if (al.id) return `anilist_${al.id}`;
@@ -67,11 +94,13 @@ function buildAniListActorUid(al: any): string | null {
   return name ? `anilist_${name.toLowerCase()}` : null;
 }
 
-function isFirestorePermissionError(err: any): boolean {
-  const code = String(err?.code || '').toLowerCase();
-  const msg = String(err?.message || '').toLowerCase();
-  return code.includes('permission-denied') || msg.includes('permission');
-}
+const reactions = createReactionStore({
+  storage: AsyncStorage,
+  getSession: () => auth.currentUser,
+  signInAnonymously: async () => (await signInAnonymously(auth)).user,
+  getReactionState,
+  toggleReaction,
+});
 
 const BLOCK_ANDROID_LONG_PRESS_JS = `
 (function(){
@@ -146,11 +175,10 @@ export function KaizokuWebHost({ onWebReady }: { onWebReady?: () => void }) {
   const tacModalRef = useRef<WebView | null>(null);
 
   const resolveReactionActor = useCallback(
-    async (payloadTacUser?: { userID?: number; username?: string } | null) => {
-      const fbUser =
-        (userRef.current && !userRef.current.isAnonymous ? userRef.current : null) ||
-        (auth.currentUser && !auth.currentUser.isAnonymous ? auth.currentUser : null);
-      if (fbUser?.uid) {
+    async () => {
+      await auth.authStateReady().catch(() => {});
+      const fbUser = auth.currentUser;
+      if (fbUser?.uid && !fbUser.isAnonymous) {
         return {
           uid: String(fbUser.uid),
           displayName: fbUser.displayName || fbUser.email?.split('@')[0] || 'User',
@@ -179,15 +207,13 @@ export function KaizokuWebHost({ onWebReady }: { onWebReady?: () => void }) {
         };
       }
 
-      if (payloadTacUser?.userID) {
-        const verifiedTac = await getCurrentTacUser().catch(() => null);
-        if (verifiedTac?.userID) {
-          return {
-            uid: `tac_${verifiedTac.userID}`,
-            displayName: verifiedTac.username || 'User',
-            isFirebase: false,
-          };
-        }
+      const verifiedTac = await getCurrentTacUser();
+      if (verifiedTac?.userID) {
+        return {
+          uid: `tac_${verifiedTac.userID}`,
+          displayName: verifiedTac.username || 'User',
+          isFirebase: false,
+        };
       }
 
       return null;
@@ -262,57 +288,16 @@ export function KaizokuWebHost({ onWebReady }: { onWebReady?: () => void }) {
       if (!type) return;
 
       try {
+        if (accountMessages.has(type) && payload?.uid !== currentAccountUid()) {
+          throw new Error('Account changed');
+        }
         switch (type) {
           case 'WEB_READY': {
-            const [rawSettingsNew, rawWatchlistNew, rawHistoryNew, rawAlUser] = await Promise.all([
-              AsyncStorage.getItem(STORAGE_KEYS.settings),
-              AsyncStorage.getItem(STORAGE_KEYS.watchlist),
-              AsyncStorage.getItem(STORAGE_KEYS.history),
-              AsyncStorage.getItem(STORAGE_KEYS.anilistUser),
-            ]);
-            const [rawSettingsOld, rawWatchlistOld, rawHistoryOld] = await Promise.all([
-              rawSettingsNew ? Promise.resolve(null) : AsyncStorage.getItem('@kaizoku_miruro_settings_v1'),
-              rawWatchlistNew ? Promise.resolve(null) : AsyncStorage.getItem('@kaizoku_miruro_watchlist_v1'),
-              rawHistoryNew ? Promise.resolve(null) : AsyncStorage.getItem('@kaizoku_miruro_history_v1'),
-            ]);
-            const rawSettings = rawSettingsNew ?? rawSettingsOld;
-            const rawWatchlist = rawWatchlistNew ?? rawWatchlistOld;
-            const rawHistory = rawHistoryNew ?? rawHistoryOld;
-            let parsedSettings = rawSettings ? JSON.parse(rawSettings) : null;
-            if (
-              parsedSettings &&
-              (!parsedSettings.pinMigratedV2 ||
-                !parsedSettings.episodeLayoutMigratedV1 ||
-                parsedSettings.preferredProvider === 'MegaPlay' ||
-                parsedSettings.preferredProvider === 'HD-2' ||
-                parsedSettings.preferredProvider === 'Vidstream' ||
-                parsedSettings.preferredProvider === 'Kiwi Stream' ||
-                parsedSettings.preferredProvider === 'strm.cx (Embed)')
-            ) {
-              const mappedProvider =
-                parsedSettings.preferredProvider === 'strm.cx (Embed)'
-                  ? 'Kaizoku 2'
-                  : parsedSettings.preferredProvider === 'MegaPlay' ||
-                    parsedSettings.preferredProvider === 'HD-2' ||
-                    parsedSettings.preferredProvider === 'Vidstream' ||
-                    parsedSettings.preferredProvider === 'Kiwi Stream'
-                    ? 'Kaizoku 1'
-                    : parsedSettings.preferredProvider;
-              parsedSettings = {
-                ...parsedSettings,
-                ...(mappedProvider ? { preferredProvider: mappedProvider } : {}),
-                ...(!parsedSettings.pinMigratedV2 ? { pinPlayerOnMobile: false, pinMigratedV2: true } : {}),
-                ...(!parsedSettings.episodeLayoutMigratedV1
-                  ? { episodeListLayout: 'image', episodeLayoutMigratedV1: true }
-                  : {}),
-              };
-              void AsyncStorage.setItem(
-                STORAGE_KEYS.settings,
-                JSON.stringify(parsedSettings)
-              );
-            }
-            if (parsedSettings) setSettings((prev) => ({ ...prev, ...parsedSettings }));
-            const parsedAlUser = rawAlUser ? JSON.parse(rawAlUser) : null;
+            let parsedAlUser = null;
+            try {
+              const raw = await AsyncStorage.getItem(STORAGE_KEYS.anilistUser);
+              parsedAlUser = raw ? JSON.parse(raw) : null;
+            } catch { /* Auth and account hydration can still proceed. */ }
             if (parsedAlUser) {
               anilistUserRef.current = parsedAlUser;
               setAnilistUser(parsedAlUser);
@@ -325,9 +310,6 @@ export function KaizokuWebHost({ onWebReady }: { onWebReady?: () => void }) {
               safeTop,
               safeBottom: insets.bottom,
               miniplayerActive: false,
-              settings: parsedSettings,
-              watchlist: rawWatchlist ? JSON.parse(rawWatchlist) : null,
-              history: rawHistory ? JSON.parse(rawHistory) : null,
               ...(authLoadingRef.current
                 ? {}
                 : { firebaseUser: sanitizeUser(resolvedFbUser) }),
@@ -337,70 +319,105 @@ export function KaizokuWebHost({ onWebReady }: { onWebReady?: () => void }) {
             break;
           }
 
+          case 'READ_ACCOUNT_CACHE': {
+            const uid = payload.uid;
+            const ownerKey = '@kaizoku_legacy_library_owner_v1';
+            let legacyOwner = await AsyncStorage.getItem(ownerKey);
+            if (legacyOwner === null) {
+              legacyOwner = accountStorageKey('library', payload.legacyUid || null);
+              await AsyncStorage.setItem(ownerKey, legacyOwner);
+            }
+            const ownsLegacy = legacyOwner === accountStorageKey('library', uid);
+            const parseCache = (raw: string | null) => {
+              if (!raw) return null;
+              try { return JSON.parse(raw); } catch { return null; }
+            };
+            const legacySlices: string[] = [];
+            const read = async (slice: 'settings' | 'watchlist' | 'history') => {
+              const key = accountStorageKey(STORAGE_KEYS[slice], uid);
+              const cached = await AsyncStorage.getItem(key);
+              if (cached !== null) return parseCache(cached);
+              if (!ownsLegacy) return null;
+              legacySlices.push(slice);
+              const old = await AsyncStorage.getItem(STORAGE_KEYS[slice]) ??
+                await AsyncStorage.getItem(`@kaizoku_miruro_${slice}_v1`);
+              return parseCache(old);
+            };
+            const [settings, watchlist, history] = await Promise.all([
+              read('settings'), read('watchlist'), read('history'),
+            ]);
+            if (currentAccountUid() !== uid) throw new Error('Account changed');
+            sendRpcResult(reqId, true, { settings, watchlist, history, legacySlices });
+            break;
+          }
+
+          case 'READ_FIREBASE_LIBRARY': {
+            const uid = payload.uid;
+            if (!uid) throw new Error('Sign in to restore your library');
+            let incomplete = false;
+            const unavailable = () => { incomplete = true; return null; };
+            const [list, history, settings] = await Promise.all([
+              getListFromCloud(uid, true).catch(unavailable),
+              getHistoryFromCloud(uid, true).catch(unavailable),
+              getSettingsFromCloud(uid, true).catch(unavailable),
+            ]);
+            if (currentAccountUid() !== uid) throw new Error('Account changed');
+            sendRpcResult(reqId, true, { list: list || [], history: history || [], settings, incomplete });
+            break;
+          }
+
           case 'SYNC_SETTINGS': {
-            if (payload?.settings) {
-              setSettings((prev) => ({ ...prev, ...payload.settings }));
-              await AsyncStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(payload.settings));
-              if (userRef.current?.uid) {
-                void saveSettingsToCloud(userRef.current.uid, payload.settings);
+            if (payload.settings) {
+              setSettings(payload.settings);
+              if (payload.uid && Object.keys(payload.patch || {}).length) {
+                void saveSettingsToCloud(payload.uid, payload.patch);
               }
+              await AsyncStorage.setItem(accountStorageKey(STORAGE_KEYS.settings, payload.uid), JSON.stringify(payload.settings));
             }
-            if (typeof payload?.lightsOff === 'boolean') {
-              setLightsOff(payload.lightsOff);
-            }
+            if (typeof payload.lightsOff === 'boolean') setLightsOff(payload.lightsOff);
             break;
           }
 
           case 'SYNC_WATCHLIST': {
-            if (payload?.watchlist) {
-              await AsyncStorage.setItem(
-                STORAGE_KEYS.watchlist,
-                JSON.stringify(payload.watchlist)
-              );
-              if (userRef.current?.uid) {
-                const entries = Object.values(payload.watchlist) as any[];
-                for (const e of entries.slice(0, 20)) {
+            if (payload.watchlist) {
+              if (payload.uid) {
+                for (const id of payload.changedIds || []) {
+                  const e = payload.watchlist[id];
                   if (!e?.anime) continue;
-                  void saveListToCloud(userRef.current.uid, {
+                  void saveListToCloud(payload.uid, {
                     animeId: e.anime.id,
                     animeTitle: e.anime.title?.english || e.anime.title?.romaji || 'Anime',
                     coverImage: e.anime.coverImage?.large || e.anime.coverImage?.medium || '',
-                    status: e.status,
-                    format: e.anime.format,
-                    year: e.anime.seasonYear,
-                    score: e.score,
+                    status: e.status, format: e.anime.format, year: e.anime.seasonYear,
+                    score: e.anime.averageScore, userScore: e.score, notes: e.notes,
+                    favorite: e.favorite, progress: e.progress,
                   });
                 }
               }
+              await AsyncStorage.setItem(accountStorageKey(STORAGE_KEYS.watchlist, payload.uid), JSON.stringify(payload.watchlist));
             }
             break;
           }
 
           case 'REMOVE_WATCHLIST_ITEM': {
-            if (userRef.current?.uid && payload?.animeId) {
-              void removeFromListCloud(userRef.current.uid, payload.animeId);
-            }
+            if (payload.uid && payload.animeId) void removeFromListCloud(payload.uid, payload.animeId);
             break;
           }
 
           case 'SYNC_HISTORY': {
-            if (payload?.history) {
-              await AsyncStorage.setItem(STORAGE_KEYS.history, JSON.stringify(payload.history));
+            if (payload.history) {
+              await AsyncStorage.setItem(accountStorageKey(STORAGE_KEYS.history, payload.uid), JSON.stringify(payload.history));
             }
             break;
           }
 
           case 'REMOVE_HISTORY_ITEM': {
-            if (userRef.current?.uid && payload?.animeId) {
-              void deleteHistoryItemFromCloud(userRef.current.uid, payload.animeId);
-            }
+            if (payload.uid && payload.animeId) void deleteHistoryItemFromCloud(payload.uid, payload.animeId);
             break;
           }
 
           case 'CLEAR_HISTORY': {
-            if (userRef.current?.uid) {
-              void clearHistoryFromCloud(userRef.current.uid);
-            }
+            if (payload.uid) void clearHistoryFromCloud(payload.uid);
             break;
           }
 
@@ -415,6 +432,14 @@ export function KaizokuWebHost({ onWebReady }: { onWebReady?: () => void }) {
             break;
           }
 
+          case 'EPISODE_TRACKS': {
+            sendRpcResult(reqId, true, await checkEpisodeTracks(payload.anilistId, payload.ep, payload.malId));
+            break;
+          }
+          case 'EPISODE_CATALOG': {
+            sendRpcResult(reqId, true, await getEpisodeCatalog(payload));
+            break;
+          }
           case 'PLAYER_OPEN': {
             if (payload?.anime) {
               if (typeof payload.scrollY === 'number' && Number.isFinite(payload.scrollY)) {
@@ -426,6 +451,7 @@ export function KaizokuWebHost({ onWebReady }: { onWebReady?: () => void }) {
                 anime: payload.anime,
                 episode: payload.episode || 1,
                 totalEpisodes: payload.totalEpisodes,
+                episodeNumbers: payload.episodeNumbers,
                 audio: payload.audio,
                 preferredServer: payload.preferredServer,
                 episodeTitle: payload.episodeTitle,
@@ -439,6 +465,7 @@ export function KaizokuWebHost({ onWebReady }: { onWebReady?: () => void }) {
           case 'PLAYER_SESSION_META': {
             if (payload) {
               updateSessionMeta({
+                episodeNumbers: payload.episodeNumbers,
                 episodeTitle: payload.episodeTitle,
                 episodeImage: payload.episodeImage,
                 animeLogoUrl: payload.animeLogoUrl,
@@ -538,6 +565,7 @@ export function KaizokuWebHost({ onWebReady }: { onWebReady?: () => void }) {
           }
 
           case 'AUTH_SIGN_OUT': {
+            anilistUserRef.current = null;
             await signOutAll({ notifyWeb: false });
             break;
           }
@@ -563,9 +591,9 @@ export function KaizokuWebHost({ onWebReady }: { onWebReady?: () => void }) {
           }
 
           case 'ANILIST_CONNECT': {
-            const token = String(payload?.token || '').trim();
+            const token = extractAniListToken(String(payload?.token || ''));
             if (!token) throw new Error('Missing AniList token');
-            const viewer = await fetchViewer(token);
+            const viewer = await fetchAniListViewerProfile(token);
             await AsyncStorage.setItem(STORAGE_KEYS.anilistToken, token);
             await AsyncStorage.setItem(STORAGE_KEYS.anilistUser, JSON.stringify(viewer));
             anilistUserRef.current = viewer;
@@ -585,85 +613,80 @@ export function KaizokuWebHost({ onWebReady }: { onWebReady?: () => void }) {
             break;
           }
 
-          case 'FIRESTORE_GET_REACTIONS': {
-            const actor = await resolveReactionActor(payload?.tacUser);
-            let state = await getReactionState(payload.animeId, actor?.uid || null);
-            if (
-              !state.userReaction &&
-              actor &&
-              !actor.isFirebase &&
-              auth.currentUser?.isAnonymous &&
-              auth.currentUser.uid !== actor.uid
-            ) {
-              const anonState = await getReactionState(payload.animeId, auth.currentUser.uid);
-              if (anonState.userReaction) {
-                state = anonState;
-              }
+          case 'ANILIST_FETCH_LIST': {
+            const token = await AsyncStorage.getItem(STORAGE_KEYS.anilistToken);
+            if (!token) throw new Error('Connect your AniList account first');
+            let userId = anilistUserRef.current?.id;
+            if (!userId) {
+              const rawAl = await AsyncStorage.getItem(STORAGE_KEYS.anilistUser);
+              if (rawAl) userId = JSON.parse(rawAl)?.id;
             }
-            sendRpcResult(reqId, true, state);
+            const watchlist = await fetchAniListWatchlist(token, userId);
+            sendRpcResult(reqId, true, { watchlist });
+            break;
+          }
+
+          case 'ANILIST_SAVE_LIST_ENTRY': {
+            const token = await AsyncStorage.getItem(STORAGE_KEYS.anilistToken);
+            if (!token) throw new Error('Connect your AniList account first');
+            const entry = await saveAniListWatchlistEntry(token, {
+              mediaId: Number(payload?.mediaId),
+              status: payload?.status,
+              progress: payload?.progress,
+              score: payload?.score,
+              notes: payload?.notes,
+              favorite: payload?.favorite,
+            });
+            sendRpcResult(reqId, true, { entry });
+            break;
+          }
+
+          case 'ANILIST_DELETE_LIST_ENTRY': {
+            const token = await AsyncStorage.getItem(STORAGE_KEYS.anilistToken);
+            if (!token) throw new Error('Connect your AniList account first');
+            const res = await deleteAniListWatchlistEntry(token, Number(payload?.mediaId));
+            sendRpcResult(reqId, true, res);
+            break;
+          }
+
+          case 'ANILIST_SYNC_PROGRESS': {
+            const token = await AsyncStorage.getItem(STORAGE_KEYS.anilistToken);
+            if (!token) throw new Error('Connect your AniList account first');
+            const res = await syncAniListEpisodeProgress(token, {
+              mediaId: Number(payload?.mediaId),
+              episode: Number(payload?.episode),
+              totalEpisodes: payload?.totalEpisodes ?? null,
+            });
+            sendRpcResult(reqId, true, res);
+            break;
+          }
+
+          case 'FIRESTORE_GET_REACTIONS': {
+            const actor = await resolveReactionActor();
+            sendRpcResult(reqId, true, await reactions.read(payload.animeId, actor));
             break;
           }
 
           case 'FIRESTORE_TOGGLE_REACTION': {
-            const actor = await resolveReactionActor(payload?.tacUser);
-            if (!actor?.uid) throw new Error('Sign in required');
-            const title = payload.animeTitle || 'Anime';
-            const reaction = payload.reaction;
-            try {
-              const res = await toggleReaction(
-                payload.animeId,
-                actor.uid,
-                actor.displayName,
-                title,
-                reaction
-              );
-              sendRpcResult(reqId, true, res);
-            } catch (rxErr: any) {
-              if (actor.isFirebase || !isFirestorePermissionError(rxErr)) {
-                throw rxErr;
-              }
-              // Firestore rules require Firebase Auth: acquire a silent anonymous
-              // session (ignored by AuthContext) so AniList/TAC users can react.
-              let anonUid = auth.currentUser?.uid || null;
-              if (!anonUid) {
-                try {
-                  const cred = await signInAnonymously(auth);
-                  anonUid = cred.user?.uid || null;
-                } catch {
-                  throw new Error('Sign in with a Kaizoku email account to react to this anime');
-                }
-              }
-              if (!anonUid) {
-                throw new Error('Sign in with a Kaizoku email account to react to this anime');
-              }
-              try {
-                const res = await toggleReaction(
-                  payload.animeId,
-                  actor.uid,
-                  actor.displayName,
-                  title,
-                  reaction
-                );
-                sendRpcResult(reqId, true, res);
-              } catch (retryErr: any) {
-                if (!isFirestorePermissionError(retryErr) || anonUid === actor.uid) {
-                  throw retryErr;
-                }
-                const res = await toggleReaction(
-                  payload.animeId,
-                  anonUid,
-                  actor.displayName,
-                  title,
-                  reaction
-                );
-                sendRpcResult(reqId, true, res);
-              }
-            }
+            const actor = await resolveReactionActor();
+            const result = await reactions.toggle(
+              payload.animeId, actor, payload.animeTitle || 'Anime', payload.reaction
+            );
+            sendRpcResult(reqId, true, result);
             break;
           }
 
           case 'COMMENTS_FETCH': {
             const token = await AsyncStorage.getItem(STORAGE_KEYS.anilistToken);
+            let viewerId = anilistUserRef.current?.id || null;
+            if (!viewerId) {
+              try {
+                const rawAl = await AsyncStorage.getItem(STORAGE_KEYS.anilistUser);
+                if (rawAl) viewerId = JSON.parse(rawAl)?.id || null;
+              } catch {
+                // Ignore storage parse failures
+              }
+            }
             const threads = await fetchAnimeThreads(payload.animeId);
             let targetThreads = threads || [];
             if (payload.epNum) {
@@ -688,22 +711,27 @@ export function KaizokuWebHost({ onWebReady }: { onWebReady?: () => void }) {
               text: c.comment || '',
               likeCount: c.likeCount || 0,
               isLiked: Boolean(c.isLiked),
+              isMine: Boolean(viewerId && c.user?.id && Number(c.user.id) === Number(viewerId)),
+              source: 'anilist',
               replies: Array.isArray(c.childComments) ? c.childComments.map(mapCommentRow) : [],
             });
             const countAll = (rows: any[]): number =>
               rows.reduce((sum, r) => sum + 1 + countAll(r.replies || []), 0);
-            if (targetThreads.length > 0) {
-              const topThread = targetThreads[0];
+            const activeThreadId =
+              targetThreads.length > 0
+                ? targetThreads[0].id
+                : payload?.fallbackThreadId || null;
+            if (activeThreadId) {
               const page = Math.max(1, Number(payload.page) || 1);
-              const res = await fetchThreadCommentsPage(topThread.id, page, token);
+              const res = await fetchThreadCommentsPage(activeThreadId, page, token);
               const mapped = (res.comments || []).map(mapCommentRow);
               const totalCount = Math.max(
-                topThread.replyCount || 0,
+                targetThreads[0]?.replyCount || 0,
                 countAll(mapped)
               );
               sendRpcResult(reqId, true, {
                 comments: mapped,
-                threadId: topThread.id,
+                threadId: activeThreadId,
                 totalCount,
                 hasMore: Boolean(res.pageInfo?.hasNextPage),
               });
@@ -720,7 +748,7 @@ export function KaizokuWebHost({ onWebReady }: { onWebReady?: () => void }) {
 
           case 'COMMENTS_TOGGLE_LIKE': {
             const token = await AsyncStorage.getItem(STORAGE_KEYS.anilistToken);
-            if (!token) throw new Error('Connect your AniList account in Settings first');
+            if (!token) throw new Error('Connect your AniList account first');
             const updated = await toggleThreadCommentLike(token, payload.commentId);
             sendRpcResult(reqId, true, {
               id: String(updated?.id || payload.commentId),
@@ -732,7 +760,7 @@ export function KaizokuWebHost({ onWebReady }: { onWebReady?: () => void }) {
 
           case 'COMMENTS_POST': {
             const token = await AsyncStorage.getItem(STORAGE_KEYS.anilistToken);
-            if (!token) throw new Error('Connect your AniList account in Settings first');
+            if (!token) throw new Error('Connect your AniList account first');
             let tId = payload.threadId;
             if (!tId) {
               const title = payload.epNum
@@ -746,6 +774,14 @@ export function KaizokuWebHost({ onWebReady }: { onWebReady?: () => void }) {
             }
             await saveThreadComment(token, tId, payload.text, payload.parentCommentId || null);
             sendRpcResult(reqId, true, { ok: true, threadId: tId });
+            break;
+          }
+
+          case 'COMMENTS_DELETE': {
+            const token = await AsyncStorage.getItem(STORAGE_KEYS.anilistToken);
+            if (!token) throw new Error('Connect your AniList account first');
+            await deleteAniListThreadComment(token, payload.commentId);
+            sendRpcResult(reqId, true, { ok: true });
             break;
           }
 
@@ -826,6 +862,82 @@ export function KaizokuWebHost({ onWebReady }: { onWebReady?: () => void }) {
             await signOutTac();
             emitToWeb('TAC_AUTH_CHANGED', { tacUser: null });
             sendRpcResult(reqId, true, { ok: true });
+            break;
+          }
+
+          case 'COMMUNITY_FETCH_THREADS': {
+            const token = await AsyncStorage.getItem(STORAGE_KEYS.anilistToken);
+            const res = await fetchCommunityThreads({
+              page: payload?.page || 1,
+              perPage: payload?.perPage || 30,
+              sort: payload?.sort || 'hot',
+              categoryId: payload?.categoryId || null,
+              token,
+            });
+            sendRpcResult(reqId, true, res);
+            break;
+          }
+
+          case 'COMMUNITY_FETCH_COMMENTS': {
+            const token = await AsyncStorage.getItem(STORAGE_KEYS.anilistToken);
+            let viewerId: number | null = null;
+            try {
+              const rawAl = await AsyncStorage.getItem(STORAGE_KEYS.anilistUser);
+              if (rawAl) viewerId = JSON.parse(rawAl)?.id || null;
+            } catch {
+              // Ignore parse error
+            }
+            const res = await fetchThreadCommentsPage(payload?.threadId, payload?.page || 1, token);
+            const mapRow = (c: any): any => ({
+              id: String(c.id),
+              photoURL: c.user?.avatar?.medium,
+              displayName: c.user?.name || 'User',
+              createdAt: c.createdAt,
+              updatedAt: c.updatedAt,
+              text: c.comment || '',
+              likeCount: c.likeCount || 0,
+              isLiked: Boolean(c.isLiked),
+              isMine: Boolean(viewerId && c.user?.id && Number(c.user.id) === Number(viewerId)),
+              replies: Array.isArray(c.childComments) ? c.childComments.map(mapRow) : [],
+            });
+            sendRpcResult(reqId, true, {
+              comments: (res.comments || []).map(mapRow),
+              hasMore: Boolean(res.pageInfo?.hasNextPage),
+            });
+            break;
+          }
+
+          case 'COMMUNITY_TOGGLE_LIKE': {
+            const token = await AsyncStorage.getItem(STORAGE_KEYS.anilistToken);
+            if (!token) throw new Error('Connect your AniList account first');
+            const updated = await toggleThreadLike(token, payload?.threadId);
+            sendRpcResult(reqId, true, updated);
+            break;
+          }
+
+          case 'COMMUNITY_CREATE_THREAD': {
+            const token = await AsyncStorage.getItem(STORAGE_KEYS.anilistToken);
+            if (!token) throw new Error('Connect your AniList account first');
+            const thread = await createCommunityThread(token, {
+              title: String(payload?.title || '').trim(),
+              body: String(payload?.body || '').trim(),
+              categoryIds: Array.isArray(payload?.categoryIds) ? payload.categoryIds : [1],
+              mediaIds: Array.isArray(payload?.mediaIds) ? payload.mediaIds : [],
+            });
+            sendRpcResult(reqId, true, { thread });
+            break;
+          }
+
+          case 'COMMUNITY_REPLY_THREAD': {
+            const token = await AsyncStorage.getItem(STORAGE_KEYS.anilistToken);
+            if (!token) throw new Error('Connect your AniList account first');
+            const comment = await saveThreadComment(
+              token,
+              payload?.threadId,
+              String(payload?.text || ''),
+              payload?.parentCommentId || null
+            );
+            sendRpcResult(reqId, true, { comment });
             break;
           }
         }
@@ -920,7 +1032,8 @@ export function KaizokuWebHost({ onWebReady }: { onWebReady?: () => void }) {
           if (
             (req.url.startsWith('http://') || req.url.startsWith('https://')) &&
             (req as any).isTopFrame !== false &&
-            !req.url.includes('youtube.com/embed')
+            !req.url.includes('youtube.com/embed') &&
+            !req.url.includes('youtube-nocookie.com/embed')
           ) {
             void Linking.openURL(req.url);
             return false;

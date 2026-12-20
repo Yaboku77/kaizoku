@@ -10,13 +10,18 @@ import {
   stripHtml,
   type HomeFeedData,
 } from '../api/anilist';
-import { fetchTmdbHeroMedia, type TmdbHeroMedia } from '../api/tmdb';
+import {
+  fetchTmdbHeroMedia,
+  prefetchTmdbEnrichments,
+  type TmdbHeroMedia,
+} from '../api/tmdb';
 import { AddToListButton } from '../components/AddToListMenu';
 import { AnimeCard } from '../components/AnimeCard';
 import { HistoryCard } from '../components/HistoryCard';
 import { SectionSkeleton } from '../components/SectionSkeleton';
 import { SlidingPill } from '../components/ui/SlidingPill';
 import { useApp } from '../context/AppContext';
+import { useReleaseTracks } from '../hooks/useReleaseTracks';
 import { useInertiaRail } from '../hooks/useInertiaRail';
 
 function RailHeaderControls({
@@ -88,29 +93,66 @@ export function HomePage() {
   const heroSlides = data?.hero ?? [];
   const activeSlide = heroSlides[heroIndex % Math.max(1, heroSlides.length)];
 
-  // Fetch TMDB 16:9 backdrops & transparent logos for hero slides (AniList fallback)
+  // Fetch TMDB 16:9 backdrops & transparent logos for hero slides (batch Turso lookup first)
   useEffect(() => {
     if (!heroSlides.length) return;
     let cancelled = false;
 
     const loadHeroMedia = async () => {
+      const prefetched = await prefetchTmdbEnrichments(heroSlides);
+      if (cancelled) return;
+
+      if (Object.keys(prefetched).length > 0) {
+        setHeroMedia((prev) => {
+          const next = { ...prev };
+          for (const slide of heroSlides) {
+            const hit = prefetched[slide.id];
+            if (hit && next[slide.id] === undefined) {
+              next[slide.id] = {
+                logoUrl: hit.logoUrl ?? null,
+                backdropUrl: hit.backdropUrl ?? null,
+                backdropSmallUrl: hit.backdropSmallUrl ?? null,
+                backdropSrcSet: hit.backdropSrcSet ?? null,
+              };
+            }
+          }
+          return next;
+        });
+      }
+
       const indices = [
         heroIndex,
         (heroIndex + 1) % heroSlides.length,
         ...heroSlides.map((_, idx) => idx),
       ];
+      const missingSlides: typeof heroSlides = [];
       const seen = new Set<number>();
       for (const idx of indices) {
-        if (cancelled) return;
         const slide = heroSlides[idx];
         if (!slide || seen.has(slide.id)) continue;
         seen.add(slide.id);
-        if (heroMedia[slide.id] !== undefined) continue;
-        const media = await fetchTmdbHeroMedia(slide);
+        if (heroMedia[slide.id] === undefined && !prefetched[slide.id]) {
+          missingSlides.push(slide);
+        }
+      }
+
+      for (let i = 0; i < missingSlides.length; i += 3) {
+        if (cancelled) return;
+        const batch = missingSlides.slice(i, i + 3);
+        const resolved = await Promise.all(
+          batch.map(async (slide) => ({
+            id: slide.id,
+            media: await fetchTmdbHeroMedia(slide),
+          }))
+        );
         if (!cancelled) {
-          setHeroMedia((prev) =>
-            prev[slide.id] === undefined ? { ...prev, [slide.id]: media } : prev
-          );
+          setHeroMedia((prev) => {
+            const next = { ...prev };
+            for (const entry of resolved) {
+              if (next[entry.id] === undefined) next[entry.id] = entry.media;
+            }
+            return next;
+          });
         }
       }
     };
@@ -163,16 +205,18 @@ export function HomePage() {
     return () => window.clearInterval(timer);
   }, [heroSlides.length, heroPaused, heroDragging]);
 
+  const { results, checking } = useReleaseTracks(data?.latestEpisodes);
   const filteredLatest = useMemo(() => {
-    const items = data?.latestEpisodes ?? [];
-    if (episodeAudio === 'dub') {
-      return items.filter((item) => (item.media.dubCount ?? 0) > 0);
-    }
-    if (episodeAudio === 'sub') {
-      return items.filter((item) => (item.media.subCount ?? 0) > 0);
-    }
-    return items;
-  }, [data?.latestEpisodes, episodeAudio]);
+    return (data?.latestEpisodes || []).flatMap(item => {
+      const track = results[item.id];
+      if (!track || (episodeAudio !== 'all' && !track[episodeAudio])) return [];
+      return [{
+        ...item, media: {
+          ...item.media, subCount: track.sub ? item.episode : 0, dubCount: track.dub ? item.episode : 0,
+        },
+      }];
+    });
+  }, [data?.latestEpisodes, episodeAudio, results]);
 
   const onHeroPointerDown = (e: React.PointerEvent<HTMLElement>) => {
     if ((e.target as HTMLElement).closest('a, button')) return;
@@ -296,11 +340,7 @@ export function HomePage() {
               >
                 {activeSlide.seasonYear && <li>{activeSlide.seasonYear}</li>}
                 {activeSlide.format && <li>{formatMediaFormat(activeSlide.format)}</li>}
-                <li>
-                  {activeSlide.episodes
-                    ? `${activeSlide.episodes} episodes`
-                    : `${activeSlide.subCount || 12}+ episodes`}
-                </li>
+                {activeSlide.episodes ? <li>{activeSlide.episodes} episodes</li> : null}
                 {activeSlide.status && <li>{formatMediaStatus(activeSlide.status)}</li>}
               </ul>
 
@@ -310,15 +350,18 @@ export function HomePage() {
                 {(() => {
                   const title = getDisplayTitle(activeSlide, settings.titleLanguage);
                   const slug = slugifyTitle(activeSlide.title.romaji || title);
-                  const ep = activeSlide.subCount || 1;
+                  const release = data?.latestEpisodes.find(item => item.media.id === activeSlide.id);
+                  const track = release && results[release.id];
+                  const ep = track?.number || activeSlide.subCount || 1;
+                  const audio = track && !track[settings.defaultAudio] ? (track.sub ? 'sub' : 'dub') : settings.defaultAudio;
                   return (
                     <>
                       <Link
-                        to={`/watch/${activeSlide.id}/${slug}?ep=${ep}&audio=${settings.defaultAudio}`}
+                        to={`/watch/${activeSlide.id}/${slug}?ep=${ep}&audio=${audio}`}
                         className="tv-control inline-flex h-11 min-w-28 items-center justify-center gap-2 rounded-full bg-black px-6 text-sm font-semibold text-white shadow-xs hover:bg-black/90 dark:bg-white dark:text-black dark:hover:bg-white/90"
                       >
                         <Play className="size-4 fill-current" />
-                        <span>Play episode {ep}</span>
+                        <span>{track ? `Play episode ${ep}` : 'Watch now'}</span>
                       </Link>
                       <AddToListButton
                         anime={activeSlide}
@@ -434,8 +477,12 @@ export function HomePage() {
             </SlidingPill>
           </header>
 
-          {loading && !data ? (
+          {(loading && !data) || (checking && !filteredLatest.length) ? (
             <SectionSkeleton count={10} mode="grid" />
+          ) : !filteredLatest.length ? (
+            <p className="text-sm text-muted-foreground">No matching streams available yet.
+              <button className="ml-2 underline" type="button" onClick={() => void loadData()}>Check again</button>
+            </p>
           ) : (
             <div className="home-episode-grid">
               {filteredLatest.slice(0, 10).map((item) => (

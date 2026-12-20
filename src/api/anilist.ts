@@ -1,3 +1,4 @@
+import { airedLimit } from './episodeAvailability';
 import type {
   AiringScheduleItem,
   AniListAnime,
@@ -8,17 +9,30 @@ import type {
   StaffSearchItem,
   TitleLanguage,
 } from '../types/anime';
+import { tursoCache } from './tursoClient';
 
 const ANILIST_ENDPOINT = 'https://graphql.anilist.co';
 const CACHE_TTL_MS = 5 * 60 * 1000;
+const DAY_MS = 24 * 60 * 60 * 1000;
+const WEEK_MS = 7 * DAY_MS;
 
 interface CacheEntry<T> {
   value: T;
   expiresAt: number;
 }
 
+interface AniListQueryOptions<T> {
+  cacheKey?: string;
+  category?: string;
+  ttlMs?: number;
+  staleMaxAgeMs?: number;
+  skipTurso?: boolean;
+  onFreshData?: (data: T) => void;
+}
+
 const memoryCache = new Map<string, CacheEntry<unknown>>();
 const inflightRequests = new Map<string, Promise<unknown>>();
+const backgroundRefreshes = new Set<string>();
 
 const CORE_MEDIA_FIELDS = `
   id
@@ -67,16 +81,8 @@ const CORE_MEDIA_FIELDS = `
 `;
 
 export function enrichAnimeCounts(anime: AniListAnime): AniListAnime {
-  const totalOrAired = anime.nextAiringEpisode
-    ? Math.max(1, anime.nextAiringEpisode.episode - 1)
-    : anime.episodes ?? 12;
-  const subCount = Math.max(1, totalOrAired);
-  const hasDub = anime.popularity ? anime.popularity > 18000 : anime.id % 2 === 0;
-  const dubCount = hasDub
-    ? anime.status === 'FINISHED'
-      ? subCount
-      : Math.max(0, subCount - (anime.id % 3 === 0 ? 1 : 2))
-    : 0;
+  const subCount = airedLimit(anime) ?? 0;
+  const dubCount = Math.min(anime.dubCount ?? 0, subCount);
 
   return {
     ...anime,
@@ -194,12 +200,60 @@ export function formatRelativeAired(airingAtSeconds: number): string {
   return `${Math.max(1, mins)}m ago`;
 }
 
+function persistMediaSummaries(items: Array<AniListAnime | null | undefined>, ttlMs = 12 * 60 * 60 * 1000): void {
+  const valid = items.filter((item): item is AniListAnime => Boolean(item && item.id));
+  if (valid.length > 0) {
+    void tursoCache.upsertAnimeMediaBatch(valid, ttlMs);
+  }
+}
+
+async function fetchAniListRaw<T>(
+  query: string,
+  variables: Record<string, unknown>
+): Promise<T> {
+  const res = await fetch(ANILIST_ENDPOINT, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+    },
+    body: JSON.stringify({ query, variables }),
+  });
+
+  if (!res.ok) {
+    throw new Error(`AniList API error (${res.status})`);
+  }
+
+  const json = (await res.json()) as {
+    data?: T;
+    errors?: Array<{ message: string }>;
+  };
+
+  if (json.errors?.length) {
+    throw new Error(json.errors.map((e) => e.message).join('; '));
+  }
+
+  if (!json.data) {
+    throw new Error('Empty response from AniList API');
+  }
+
+  return json.data;
+}
+
 async function queryAniList<T>(
   query: string,
-  variables: Record<string, unknown> = {},
-  cacheKey?: string
+  variables: Record<string, unknown> | (() => Record<string, unknown>) = {},
+  cacheKeyOrOpts?: string | AniListQueryOptions<T>
 ): Promise<T> {
-  const key = cacheKey || `${query}::${JSON.stringify(variables)}`;
+  const opts: AniListQueryOptions<T> =
+    typeof cacheKeyOrOpts === 'string'
+      ? { cacheKey: cacheKeyOrOpts }
+      : cacheKeyOrOpts || {};
+
+  const resolveVars = () =>
+    typeof variables === 'function' ? variables() : variables;
+  const initialVars = resolveVars();
+  const key = opts.cacheKey || `${query}::${JSON.stringify(initialVars)}`;
   const now = Date.now();
   const cached = memoryCache.get(key) as CacheEntry<T> | undefined;
   if (cached && cached.expiresAt > now) {
@@ -211,35 +265,51 @@ async function queryAniList<T>(
     return inflight;
   }
 
+  const ttlMs = opts.ttlMs ?? CACHE_TTL_MS;
+  const staleMaxAgeMs = opts.staleMaxAgeMs ?? DAY_MS;
+  const category = opts.category || 'anilist';
+  const useTurso = !opts.skipTurso && tursoCache.isEnabled();
+
+  const refreshFromNetwork = async (varsSnapshot?: Record<string, unknown>): Promise<T> => {
+    const data = await fetchAniListRaw<T>(query, varsSnapshot ?? resolveVars());
+    memoryCache.set(key, { value: data, expiresAt: Date.now() + Math.min(CACHE_TTL_MS, ttlMs) });
+    if (useTurso) {
+      void tursoCache.setApiCache(key, category, data, ttlMs);
+    }
+    opts.onFreshData?.(data);
+    return data;
+  };
+
   const promise = (async () => {
-    const res = await fetch(ANILIST_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Accept: 'application/json',
-      },
-      body: JSON.stringify({ query, variables }),
-    });
-
-    if (!res.ok) {
-      throw new Error(`AniList API error (${res.status})`);
+    if (useTurso) {
+      const dbHit = await tursoCache.getApiCache<T>(key, staleMaxAgeMs);
+      if (dbHit) {
+        const memExpiry = Math.max(Date.now() + 30_000, Math.min(Date.now() + CACHE_TTL_MS, dbHit.expiresAt));
+        memoryCache.set(key, { value: dbHit.value, expiresAt: memExpiry });
+        if (dbHit.isStale && !backgroundRefreshes.has(key)) {
+          backgroundRefreshes.add(key);
+          void refreshFromNetwork()
+            .catch(() => {})
+            .finally(() => {
+              backgroundRefreshes.delete(key);
+            });
+        }
+        return dbHit.value;
+      }
     }
 
-    const json = (await res.json()) as {
-      data?: T;
-      errors?: Array<{ message: string }>;
-    };
-
-    if (json.errors?.length) {
-      throw new Error(json.errors.map((e) => e.message).join('; '));
+    try {
+      return await refreshFromNetwork(initialVars);
+    } catch (err) {
+      if (useTurso) {
+        const emergencyHit = await tursoCache.getApiCache<T>(key, Number.MAX_SAFE_INTEGER);
+        if (emergencyHit) {
+          memoryCache.set(key, { value: emergencyHit.value, expiresAt: Date.now() + 60_000 });
+          return emergencyHit.value;
+        }
+      }
+      throw err;
     }
-
-    if (!json.data) {
-      throw new Error('Empty response from AniList API');
-    }
-
-    memoryCache.set(key, { value: json.data, expiresAt: Date.now() + CACHE_TTL_MS });
-    return json.data;
   })();
 
   inflightRequests.set(key, promise);
@@ -258,7 +328,6 @@ export interface HomeFeedData {
 }
 
 export async function fetchHomeFeed(isAdult = false): Promise<HomeFeedData> {
-  const nowSec = Math.floor(Date.now() / 1000);
   const query = `
     query HomeFeed($now: Int, $isAdult: Boolean) {
       heroPage: Page(page: 1, perPage: 18) {
@@ -295,7 +364,27 @@ export async function fetchHomeFeed(isAdult = false): Promise<HomeFeedData> {
     latestPage: { airingSchedules: AiringScheduleItem[] };
     topAiringPage: { media: AniListAnime[] };
     upcomingPage: { media: AniListAnime[] };
-  }>(query, { now: nowSec, isAdult }, `home-feed:${isAdult}`);
+  }>(
+    query,
+    () => ({ now: Math.floor(Date.now() / 1000), isAdult }),
+    {
+      cacheKey: `home-feed:${isAdult}`,
+      category: 'home_feed',
+      ttlMs: 10 * 60 * 1000,
+      staleMaxAgeMs: DAY_MS,
+      onFreshData: (fresh) => {
+        persistMediaSummaries(
+          [
+            ...(fresh.heroPage?.media || []),
+            ...(fresh.latestPage?.airingSchedules || []).map((s) => s.media),
+            ...(fresh.topAiringPage?.media || []),
+            ...(fresh.upcomingPage?.media || []),
+          ],
+          6 * 60 * 60 * 1000
+        );
+      },
+    }
+  );
 
   const withBanner = data.heroPage.media.filter((m) => Boolean(m.bannerImage));
   const withoutBanner = data.heroPage.media.filter(
@@ -341,11 +430,22 @@ export async function fetchSeasonalTrending(
       }
     }
   `;
-  const data = await queryAniList<{ Page: { media: AniListAnime[] } }>(query, {
-    season,
-    seasonYear,
-    isAdult,
-  });
+  const isPastSeason = seasonYear < new Date().getFullYear();
+  const data = await queryAniList<{ Page: { media: AniListAnime[] } }>(
+    query,
+    {
+      season,
+      seasonYear,
+      isAdult,
+    },
+    {
+      cacheKey: `trending:${season}:${seasonYear}:${isAdult}`,
+      category: 'trending',
+      ttlMs: isPastSeason ? WEEK_MS : 30 * 60 * 1000,
+      staleMaxAgeMs: isPastSeason ? 30 * DAY_MS : DAY_MS,
+      onFreshData: (fresh) => persistMediaSummaries(fresh.Page?.media || []),
+    }
+  );
   return data.Page.media.map(enrichAnimeCounts);
 }
 
@@ -362,10 +462,20 @@ export async function fetchDiscoverFeed(
       }
     }
   `;
-  const data = await queryAniList<{ Page: { media: AniListAnime[] } }>(query, {
-    page,
-    isAdult,
-  });
+  const data = await queryAniList<{ Page: { media: AniListAnime[] } }>(
+    query,
+    {
+      page,
+      isAdult,
+    },
+    {
+      cacheKey: `discover:${page}:${isAdult}`,
+      category: 'discover',
+      ttlMs: 30 * 60 * 1000,
+      staleMaxAgeMs: DAY_MS,
+      onFreshData: (fresh) => persistMediaSummaries(fresh.Page?.media || []),
+    }
+  );
   return data.Page.media.map(enrichAnimeCounts);
 }
 
@@ -403,7 +513,23 @@ export async function fetchWeeklySchedule(
   const data = await queryAniList<{
     page1: { airingSchedules: AiringScheduleItem[] };
     page2: { airingSchedules: AiringScheduleItem[] };
-  }>(query, { start: weekStartSec, end: weekEndSec }, `schedule:${weekStartSec}:${weekEndSec}:${isAdult}`);
+  }>(
+    query,
+    { start: weekStartSec, end: weekEndSec },
+    {
+      cacheKey: `schedule:${weekStartSec}:${weekEndSec}:${isAdult}`,
+      category: 'schedule',
+      ttlMs: 15 * 60 * 1000,
+      staleMaxAgeMs: DAY_MS,
+      onFreshData: (fresh) => {
+        const items = [
+          ...(fresh.page1?.airingSchedules || []),
+          ...(fresh.page2?.airingSchedules || []),
+        ].map((s) => s.media);
+        persistMediaSummaries(items, 6 * 60 * 60 * 1000);
+      },
+    }
+  );
 
   const combined = [...data.page1.airingSchedules, ...data.page2.airingSchedules];
   return combined
@@ -427,10 +553,21 @@ export async function quickSearchAnime(
       }
     }
   `;
-  const data = await queryAniList<{ Page: { media: AniListAnime[] } }>(query, {
-    search,
-    isAdult,
-  });
+  const norm = search.trim().toLowerCase();
+  const data = await queryAniList<{ Page: { media: AniListAnime[] } }>(
+    query,
+    {
+      search,
+      isAdult,
+    },
+    {
+      cacheKey: `quick-search:${isAdult}:${norm}`,
+      category: 'search',
+      ttlMs: 60 * 60 * 1000,
+      staleMaxAgeMs: DAY_MS,
+      onFreshData: (fresh) => persistMediaSummaries(fresh.Page?.media || []),
+    }
+  );
   return data.Page.media.map(enrichAnimeCounts);
 }
 
@@ -506,12 +643,33 @@ export async function searchAnimeCatalog(
   if (filters.countryOfOrigin) variables.country = filters.countryOfOrigin;
   if (filters.minScore) variables.scoreGreater = filters.minScore;
 
+  const canonicalKey = {
+    p: variables.page,
+    a: variables.isAdult,
+    s: variables.sort,
+    q: typeof variables.search === 'string' ? variables.search.toLowerCase() : undefined,
+    g: filters.genres?.length ? [...filters.genres].sort() : undefined,
+    t: filters.tags?.length ? [...filters.tags].sort() : undefined,
+    f: filters.formats?.length ? [...filters.formats].sort() : undefined,
+    st: filters.statuses?.length ? [...filters.statuses].sort() : undefined,
+    y: variables.seasonYear,
+    sn: variables.season,
+    c: variables.country,
+    sc: variables.scoreGreater,
+  };
+
   const data = await queryAniList<{
     Page: {
       pageInfo: { hasNextPage: boolean };
       media: AniListAnime[];
     };
-  }>(query, variables);
+  }>(query, variables, {
+    cacheKey: `catalog:${JSON.stringify(canonicalKey)}`,
+    category: 'search',
+    ttlMs: 60 * 60 * 1000,
+    staleMaxAgeMs: DAY_MS,
+    onFreshData: (fresh) => persistMediaSummaries(fresh.Page?.media || []),
+  });
 
   return {
     items: data.Page.media.map(enrichAnimeCounts),
@@ -552,7 +710,13 @@ export async function searchCharacters(search?: string): Promise<CharacterSearch
   if (search?.trim()) variables.search = search.trim();
   const data = await queryAniList<{ Page: { characters: CharacterSearchItem[] } }>(
     query,
-    variables
+    variables,
+    {
+      cacheKey: `char-search:${(search || '').trim().toLowerCase()}`,
+      category: 'search',
+      ttlMs: 6 * 60 * 60 * 1000,
+      staleMaxAgeMs: WEEK_MS,
+    }
   );
   return data.Page.characters;
 }
@@ -581,7 +745,13 @@ export async function searchStaff(search?: string): Promise<StaffSearchItem[]> {
   if (search?.trim()) variables.search = search.trim();
   const data = await queryAniList<{ Page: { staff: StaffSearchItem[] } }>(
     query,
-    variables
+    variables,
+    {
+      cacheKey: `staff-search:${(search || '').trim().toLowerCase()}`,
+      category: 'search',
+      ttlMs: 6 * 60 * 60 * 1000,
+      staleMaxAgeMs: WEEK_MS,
+    }
   );
   return data.Page.staff;
 }
@@ -676,8 +846,85 @@ export async function fetchAnimeDetail(id: number): Promise<AniListAnime> {
     }
   `;
 
-  const data = await queryAniList<{ Media: AniListAnime }>(query, { id }, `detail:${id}`);
-  return enrichAnimeCounts(data.Media);
+  const memKey = `detail:${id}`;
+  const mem = memoryCache.get(memKey) as CacheEntry<{ Media: AniListAnime }> | undefined;
+  if (mem && mem.expiresAt > Date.now()) {
+    return enrichAnimeCounts(mem.value.Media);
+  }
+
+  const inflight = inflightRequests.get(memKey) as Promise<AniListAnime> | undefined;
+  if (inflight) {
+    return inflight;
+  }
+
+  const fetchDetailFromNetwork = async (): Promise<AniListAnime> => {
+    const res = await fetchAniListRaw<{ Media: AniListAnime }>(query, { id });
+    const media = res.Media;
+    memoryCache.set(memKey, {
+      value: { Media: media },
+      expiresAt: Date.now() + CACHE_TTL_MS,
+    });
+    if (tursoCache.isEnabled()) {
+      const ttl =
+        media.status === 'RELEASING' || media.status === 'NOT_YET_RELEASED'
+          ? 60 * 60 * 1000
+          : DAY_MS;
+      void tursoCache.upsertAnimeDetail(media, ttl);
+      const relatedNodes = [
+        ...(media.relations?.edges || []).map((e) => e.node),
+        ...(media.recommendations?.nodes || []).map((n) => n.mediaRecommendation),
+      ];
+      persistMediaSummaries(relatedNodes, DAY_MS);
+    }
+    return enrichAnimeCounts(media);
+  };
+
+  const task = (async () => {
+    if (tursoCache.isEnabled()) {
+      const dbHit = await tursoCache.getAnimeDetail<AniListAnime>(id, WEEK_MS);
+      if (dbHit) {
+        memoryCache.set(memKey, {
+          value: { Media: dbHit.value },
+          expiresAt: Date.now() + CACHE_TTL_MS,
+        });
+        if (dbHit.isStale && !backgroundRefreshes.has(memKey)) {
+          backgroundRefreshes.add(memKey);
+          void fetchDetailFromNetwork()
+            .catch(() => {})
+            .finally(() => {
+              backgroundRefreshes.delete(memKey);
+            });
+        }
+        return enrichAnimeCounts(dbHit.value);
+      }
+    }
+
+    try {
+      return await fetchDetailFromNetwork();
+    } catch (err) {
+      if (tursoCache.isEnabled()) {
+        const emergency = await tursoCache.getAnimeDetail<AniListAnime>(
+          id,
+          Number.MAX_SAFE_INTEGER
+        );
+        if (emergency) {
+          return enrichAnimeCounts(emergency.value);
+        }
+        const summaryFallback = await tursoCache.getAnimeSummary<AniListAnime>(id);
+        if (summaryFallback) {
+          return enrichAnimeCounts(summaryFallback);
+        }
+      }
+      throw err;
+    }
+  })();
+
+  inflightRequests.set(memKey, task);
+  try {
+    return await task;
+  } finally {
+    inflightRequests.delete(memKey);
+  }
 }
 
 export async function fetchRandomAnimeId(isAdult = false): Promise<number> {
@@ -691,10 +938,14 @@ export async function fetchRandomAnimeId(isAdult = false): Promise<number> {
       }
     }
   `;
-  const data = await queryAniList<{ Page: { media: Array<{ id: number }> } }>(query, {
-    page: randomPage,
-    isAdult,
-  });
+  const data = await queryAniList<{ Page: { media: Array<{ id: number }> } }>(
+    query,
+    {
+      page: randomPage,
+      isAdult,
+    },
+    { skipTurso: true }
+  );
   const list = data.Page.media;
   if (!list.length) return 154587;
   return list[Math.floor(Math.random() * list.length)].id;

@@ -7,11 +7,15 @@ import type {
 } from '../types/anime';
 import { findStreamingEpisode } from './anilist';
 import { fetchAniZipMapping } from './aniZip';
+import { tursoCache } from './tursoClient';
 
 const TMDB_BASE = 'https://api.themoviedb.org/3';
 const TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p';
 const STORAGE_KEY = 'kaizoku_tmdb_cache_v5';
 const CACHE_TTL_MS = 12 * 60 * 60 * 1000;
+const TMDB_AIRING_TTL_MS = 2 * 60 * 60 * 1000;
+const TMDB_FINISHED_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+const TMDB_STALE_MAX_MS = 30 * 24 * 60 * 60 * 1000;
 let preferTmdbProxy = false;
 
 function getTmdbKey(): string {
@@ -37,6 +41,7 @@ interface StoredCache {
 
 const memoryCache = new Map<number, TmdbAnimeEnrichment | null>();
 const inflightMap = new Map<number, Promise<TmdbAnimeEnrichment | null>>();
+const tmdbBgRefresh = new Set<number>();
 let hydratedStorage = false;
 
 function hydrateFromStorage() {
@@ -713,6 +718,59 @@ async function resolveTmdbForAnime(
   };
 }
 
+function isMissingLatestAiringEpisode(
+  anime: AniListAnime,
+  cached: TmdbAnimeEnrichment | null | undefined,
+  includeEpisodes: boolean
+): boolean {
+  return Boolean(
+    includeEpisodes &&
+      cached &&
+      anime.status === 'RELEASING' &&
+      anime.nextAiringEpisode &&
+      anime.nextAiringEpisode.episode > 1 &&
+      !cached.episodes[anime.nextAiringEpisode.episode - 1]
+  );
+}
+
+function getTmdbTursoTtl(anime: AniListAnime): number {
+  return anime.status === 'RELEASING' || anime.status === 'NOT_YET_RELEASED'
+    ? TMDB_AIRING_TTL_MS
+    : TMDB_FINISHED_TTL_MS;
+}
+
+export async function prefetchTmdbEnrichments(
+  animes: AniListAnime[]
+): Promise<Record<number, TmdbAnimeEnrichment>> {
+  hydrateFromStorage();
+  const out: Record<number, TmdbAnimeEnrichment> = {};
+  const missingIds: number[] = [];
+
+  for (const anime of animes) {
+    if (!anime?.id) continue;
+    const mem = memoryCache.get(anime.id);
+    if (mem) {
+      out[anime.id] = mem;
+    } else if (mem === undefined) {
+      missingIds.push(anime.id);
+    }
+  }
+
+  if (missingIds.length > 0 && tursoCache.isEnabled()) {
+    const hits = await tursoCache.getTmdbEnrichmentBatch<TmdbAnimeEnrichment>(
+      missingIds,
+      TMDB_STALE_MAX_MS
+    );
+    for (const [id, hit] of hits.entries()) {
+      memoryCache.set(id, hit.value);
+      persistToStorage(id, hit.value);
+      out[id] = hit.value;
+    }
+  }
+
+  return out;
+}
+
 export async function fetchTmdbEnrichment(
   anime: AniListAnime,
   includeEpisodes = true
@@ -720,13 +778,7 @@ export async function fetchTmdbEnrichment(
   hydrateFromStorage();
 
   const cached = memoryCache.get(anime.id);
-  const missingLatestAiring =
-    includeEpisodes &&
-    cached &&
-    anime.status === 'RELEASING' &&
-    anime.nextAiringEpisode &&
-    anime.nextAiringEpisode.episode > 1 &&
-    !cached.episodes[anime.nextAiringEpisode.episode - 1];
+  const missingLatestAiring = isMissingLatestAiringEpisode(anime, cached, includeEpisodes);
   if (
     cached !== undefined &&
     !missingLatestAiring &&
@@ -738,20 +790,84 @@ export async function fetchTmdbEnrichment(
   const inflight = inflightMap.get(anime.id);
   if (inflight) return inflight;
 
-  const task = resolveTmdbForAnime(anime, includeEpisodes)
-    .then((res) => {
+  const task = (async (): Promise<TmdbAnimeEnrichment | null> => {
+    try {
+      const dbHit = await tursoCache.getTmdbEnrichment<TmdbAnimeEnrichment>(
+        anime.id,
+        includeEpisodes,
+        TMDB_STALE_MAX_MS
+      );
+      if (dbHit && !isMissingLatestAiringEpisode(anime, dbHit.value, includeEpisodes)) {
+        memoryCache.set(anime.id, dbHit.value);
+        persistToStorage(anime.id, dbHit.value);
+        if (dbHit.isStale && !tmdbBgRefresh.has(anime.id)) {
+          tmdbBgRefresh.add(anime.id);
+          void resolveTmdbForAnime(anime, includeEpisodes)
+            .then((fresh) => {
+              if (fresh) {
+                memoryCache.set(anime.id, fresh);
+                persistToStorage(anime.id, fresh);
+                void tursoCache.upsertTmdbEnrichment(
+                  anime.id,
+                  fresh,
+                  includeEpisodes,
+                  getTmdbTursoTtl(anime)
+                );
+              }
+            })
+            .catch(() => {})
+            .finally(() => {
+              tmdbBgRefresh.delete(anime.id);
+            });
+        }
+        return dbHit.value;
+      }
+
+      const res = await resolveTmdbForAnime(anime, includeEpisodes);
       if (res) {
         memoryCache.set(anime.id, res);
         persistToStorage(anime.id, res);
-      } else if (!includeEpisodes) {
+        void tursoCache.upsertTmdbEnrichment(
+          anime.id,
+          res,
+          includeEpisodes,
+          getTmdbTursoTtl(anime)
+        );
+        return res;
+      }
+
+      const fallback =
+        (await tursoCache.getTmdbEnrichment<TmdbAnimeEnrichment>(
+          anime.id,
+          includeEpisodes,
+          Number.MAX_SAFE_INTEGER
+        )) ||
+        (includeEpisodes
+          ? await tursoCache.getTmdbEnrichment<TmdbAnimeEnrichment>(
+              anime.id,
+              false,
+              Number.MAX_SAFE_INTEGER
+            )
+          : null);
+      if (fallback) {
+        return fallback.value;
+      }
+
+      if (!includeEpisodes) {
         memoryCache.set(anime.id, null);
       }
-      return res;
-    })
-    .catch(() => null)
-    .finally(() => {
+      return null;
+    } catch {
+      const fallback = await tursoCache.getTmdbEnrichment<TmdbAnimeEnrichment>(
+        anime.id,
+        false,
+        Number.MAX_SAFE_INTEGER
+      );
+      return fallback?.value ?? null;
+    } finally {
       inflightMap.delete(anime.id);
-    });
+    }
+  })();
 
   inflightMap.set(anime.id, task);
   return task;

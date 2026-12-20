@@ -24,7 +24,11 @@ import {
   stripHtml,
   type HomeFeedData,
 } from '../api/anilist';
-import { fetchTmdbHeroMedia, type TmdbHeroMedia } from '../api/tmdb';
+import {
+  fetchTmdbHeroMedia,
+  prefetchTmdbEnrichments,
+  type TmdbHeroMedia,
+} from '../api/tmdb';
 import { AddToListButton } from '../components/AddToListMenu';
 import { AnimeCard } from '../components/AnimeCard';
 import { HistoryCard } from '../components/HistoryCard';
@@ -82,28 +86,64 @@ export function HomeScreen() {
   const heroSlides = data?.hero ?? [];
   const activeSlide = heroSlides[heroIndex % Math.max(1, heroSlides.length)];
 
-  // Fetch TMDB 16:9 backdrops & transparent logos for hero slides
+  // Fetch TMDB 16:9 backdrops & transparent logos for hero slides (batch Turso lookup first)
   useEffect(() => {
     if (!heroSlides.length) return;
     let cancelled = false;
     const loadHeroMedia = async () => {
+      const prefetched = await prefetchTmdbEnrichments(heroSlides);
+      if (cancelled) return;
+
+      if (Object.keys(prefetched).length > 0) {
+        setHeroMedia((prev) => {
+          const next = { ...prev };
+          for (const slide of heroSlides) {
+            const hit = prefetched[slide.id];
+            if (hit && next[slide.id] === undefined) {
+              next[slide.id] = {
+                logoUrl: hit.logoUrl ?? null,
+                backdropUrl: hit.backdropUrl ?? null,
+                backdropSmallUrl: hit.backdropSmallUrl ?? null,
+              };
+            }
+          }
+          return next;
+        });
+      }
+
       const indices = [
         heroIndex,
         (heroIndex + 1) % heroSlides.length,
         ...heroSlides.map((_, idx) => idx),
       ];
+      const missingSlides: AniListAnime[] = [];
       const seen = new Set<number>();
       for (const idx of indices) {
-        if (cancelled) return;
         const slide = heroSlides[idx];
         if (!slide || seen.has(slide.id)) continue;
         seen.add(slide.id);
-        if (heroMedia[slide.id] !== undefined) continue;
-        const media = await fetchTmdbHeroMedia(slide);
+        if (heroMedia[slide.id] === undefined && !prefetched[slide.id]) {
+          missingSlides.push(slide);
+        }
+      }
+
+      for (let i = 0; i < missingSlides.length; i += 3) {
+        if (cancelled) return;
+        const batch = missingSlides.slice(i, i + 3);
+        const resolved = await Promise.all(
+          batch.map(async (slide) => ({
+            id: slide.id,
+            media: await fetchTmdbHeroMedia(slide),
+          }))
+        );
         if (!cancelled) {
-          setHeroMedia((prev) =>
-            prev[slide.id] === undefined ? { ...prev, [slide.id]: media } : prev
-          );
+          setHeroMedia((prev) => {
+            const next = { ...prev };
+            for (const entry of resolved) {
+              if (next[entry.id] === undefined) next[entry.id] = entry.media;
+            }
+            return next;
+          });
         }
       }
     };

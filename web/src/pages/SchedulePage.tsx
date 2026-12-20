@@ -9,6 +9,7 @@ import {
 } from '../api/anilist';
 import { DubIcon, SubIcon } from '../components/kaizokuIcons';
 import { SlidingPill } from '../components/ui/SlidingPill';
+import { useReleaseTracks } from '../hooks/useReleaseTracks';
 import { useApp } from '../context/AppContext';
 import type { AiringScheduleItem } from '../types/anime';
 
@@ -67,15 +68,12 @@ export function SchedulePage() {
     };
   }, [bounds.startSec, bounds.endSec, settings.adultContent]);
 
-  const dayItems = useMemo(() => {
-    return schedules.filter((item) => {
-      const d = new Date(item.airingAt * 1000).getDay();
-      if (d !== selectedDay) return false;
-      if (audio === 'dub') return (item.media.dubCount ?? 0) > 0;
-      if (audio === 'sub') return (item.media.subCount ?? 0) > 0;
-      return true;
-    });
-  }, [schedules, selectedDay, audio]);
+  const selected = useMemo(
+    () => schedules.filter(item => new Date(item.airingAt * 1000).getDay() === selectedDay),
+    [schedules, selectedDay]
+  );
+  const { results, checking } = useReleaseTracks(selected);
+  const dayItems = selected.filter(item => audio === 'all' || results[item.id]?.[audio]);
 
   const rangeLabel = `${bounds.monday.toLocaleDateString('en-US', {
     month: 'short',
@@ -181,7 +179,7 @@ export function SchedulePage() {
         </aside>
 
         <section>
-          {loading ? (
+          {loading || (checking && !dayItems.length) ? (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
               {Array.from({ length: 8 }).map((_, i) => (
                 <div key={i} className="skeleton h-28 rounded-[var(--tv-radius-panel)]" />
@@ -206,8 +204,9 @@ export function SchedulePage() {
                 return (
                   <Link
                     key={item.id}
-                    to={`/watch/${item.media.id}/${slug}?ep=${item.episode}&audio=${audio === 'dub' ? 'dub' : settings.defaultAudio
-                      }`}
+                    to={results[item.id]
+                      ? `/watch/${item.media.id}/${slug}?ep=${item.episode}&audio=${audio === 'all' ? settings.defaultAudio : audio}`
+                      : `/info/${item.media.id}/${slug}`}
                     className="group tv-panel tv-card-feedback flex items-center gap-3.5 p-3"
                   >
                     <div className="card-artwork h-24 w-16 shrink-0 overflow-hidden rounded-xl bg-muted">
@@ -243,10 +242,12 @@ export function SchedulePage() {
                         <span className="font-semibold text-foreground">
                           Episode {item.episode}
                         </span>
-                        <span className="inline-flex items-center gap-1">
-                          <SubIcon className="size-3" /> Sub
-                        </span>
-                        {(item.media.dubCount ?? 0) > 0 && (
+                        {results[item.id]?.sub && (
+                          <span className="inline-flex items-center gap-1">
+                            <SubIcon className="size-3" /> Sub
+                          </span>
+                        )}
+                        {results[item.id]?.dub && (
                           <span className="inline-flex items-center gap-1">
                             <DubIcon className="size-3" /> Dub
                           </span>

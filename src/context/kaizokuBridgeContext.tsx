@@ -10,6 +10,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useColorScheme } from 'react-native';
 import { useSharedValue, type SharedValue } from 'react-native-reanimated';
 import type { WebView } from 'react-native-webview';
+import { accountStorageKey } from '../api/firebaseLibrary';
 import { saveSettingsToCloud } from '../api/firestore';
 import { resolvekaizokuPalette, type kaizokuPalette } from '../theme/kaizokuTheme';
 import type { AniListAnime, AppSettings } from '../types/anime';
@@ -75,6 +76,7 @@ export interface PlayerSession {
   anime: AniListAnime | null;
   episodeNumber: number;
   totalEpisodes: number;
+  episodeNumbers?: number[];
   audio: 'sub' | 'dub';
   preferredServer: string;
   episodeTitle?: string;
@@ -91,7 +93,18 @@ export interface RouteSyncState {
 export interface BridgeAniListUser {
   id?: number;
   name?: string;
+  bannerImage?: string | null;
+  about?: string | null;
+  siteUrl?: string | null;
   avatar?: { large?: string; medium?: string };
+  statistics?: {
+    anime?: {
+      count?: number;
+      episodesWatched?: number;
+      minutesWatched?: number;
+      meanScore?: number;
+    } | null;
+  } | null;
 }
 
 interface kaizokuBridgeContextValue {
@@ -111,6 +124,7 @@ interface kaizokuBridgeContextValue {
   setRouteState: React.Dispatch<React.SetStateAction<RouteSyncState>>;
   session: PlayerSession;
   openPlayerSession: (opts: {
+    episodeNumbers?: number[];
     anime: AniListAnime;
     episode: number;
     totalEpisodes?: number;
@@ -121,6 +135,7 @@ interface kaizokuBridgeContextValue {
     animeLogoUrl?: string | null;
   }) => void;
   updateSessionMeta: (meta: {
+    episodeNumbers?: number[];
     episodeTitle?: string;
     episodeImage?: string | null;
     animeLogoUrl?: string | null;
@@ -277,19 +292,20 @@ export function KaizokuBridgeProvider({ children }: { children: React.ReactNode 
       const next = { ...settingsRef.current, ...patch };
       settingsRef.current = next;
       setSettings(next);
-      void AsyncStorage.setItem(BRIDGE_STORAGE_KEYS.settings, JSON.stringify(next)).catch(
+      void AsyncStorage.setItem(accountStorageKey(BRIDGE_STORAGE_KEYS.settings, authUser?.uid || null), JSON.stringify(next)).catch(
         () => {}
       );
       if (authUser?.uid) {
-        void saveSettingsToCloud(authUser.uid, next);
+        void saveSettingsToCloud(authUser.uid, patch);
       }
-      emitToWeb('NATIVE_HYDRATE', { settings: patch });
+      emitToWeb('NATIVE_HYDRATE', { uid: authUser?.uid || null, settings: patch });
     },
     [emitToWeb, authUser?.uid]
   );
 
   const openPlayerSession = useCallback(
     (opts: {
+      episodeNumbers?: number[];
       anime: AniListAnime;
       episode: number;
       totalEpisodes?: number;
@@ -305,7 +321,8 @@ export function KaizokuBridgeProvider({ children }: { children: React.ReactNode 
         isMinimized: false,
         anime: opts.anime,
         episodeNumber: Math.max(1, opts.episode || 1),
-        totalEpisodes: Math.max(1, opts.totalEpisodes || opts.anime.episodes || 12),
+        totalEpisodes: Math.max(1, opts.totalEpisodes || opts.episode || 1),
+        episodeNumbers: opts.episodeNumbers,
         audio: opts.audio || settings.defaultAudio || 'sub',
         preferredServer: opts.preferredServer || settings.preferredProvider || 'Kaizoku 1',
         episodeTitle: opts.episodeTitle,
@@ -318,6 +335,7 @@ export function KaizokuBridgeProvider({ children }: { children: React.ReactNode 
 
   const updateSessionMeta = useCallback(
     (meta: {
+      episodeNumbers?: number[];
       episodeTitle?: string;
       episodeImage?: string | null;
       animeLogoUrl?: string | null;
@@ -326,6 +344,7 @@ export function KaizokuBridgeProvider({ children }: { children: React.ReactNode 
       setSession((prev) => ({
         ...prev,
         ...(meta.episodeTitle !== undefined ? { episodeTitle: meta.episodeTitle } : {}),
+        ...(meta.episodeNumbers ? { episodeNumbers: meta.episodeNumbers } : {}),
         ...(meta.episodeImage !== undefined ? { episodeImage: meta.episodeImage } : {}),
         ...(meta.animeLogoUrl !== undefined ? { animeLogoUrl: meta.animeLogoUrl } : {}),
         ...(meta.totalEpisodes ? { totalEpisodes: Math.max(1, meta.totalEpisodes) } : {}),

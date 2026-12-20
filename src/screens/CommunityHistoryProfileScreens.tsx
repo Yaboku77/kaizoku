@@ -1,5 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  ActivityIndicator,
+  Alert,
   Image,
   ScrollView,
   StyleSheet,
@@ -13,6 +15,13 @@ import { Ionicons } from '@expo/vector-icons';
 import { useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { getDisplayTitle } from '../api/anilist';
+import {
+  createCommunityThread,
+  fetchCommunityThreads,
+  fetchThreadCommentsPage,
+  saveThreadComment,
+  toggleThreadLike,
+} from '../api/anilistComments';
 import { HistoryCard } from '../components/HistoryCard';
 import { KaizokuPanel } from '../components/kaizokuGlass';
 import { SiteFooter, useChrome } from '../components/SiteChrome';
@@ -22,131 +31,244 @@ import { useAuth } from '../context/AuthContext';
 import { usePlayer } from '../context/PlayerContext';
 import type { WatchlistStatus } from '../types/anime';
 
-const FORUM_CATEGORIES = [
-  'All',
-  'General',
-  'Recommendations',
-  'Reviews',
-  'Theories & Spoilers',
-  'Content Requests',
-  'Help & Support',
-  'Kaizoku Feedback',
-] as const;
-
-interface ForumPost {
-  id: string;
-  category: (typeof FORUM_CATEGORIES)[number];
-  title: string;
-  body: string;
-  author: string;
-  votes: number;
-  voted: boolean;
-  replies: number;
-  createdAt: number;
+interface ForumCategory {
+  id: number;
+  name: string;
 }
 
-const COMMUNITY_STORAGE_KEY = '@kaizoku_community_posts_v1';
+interface CommunityThreadItem {
+  id: number;
+  title: string;
+  body: string;
+  replyCount: number;
+  viewCount: number;
+  likeCount: number;
+  isLiked: boolean;
+  createdAt: number;
+  repliedAt: number;
+  user?: { id?: number; name?: string; avatar?: { medium?: string | null } };
+  categories?: ForumCategory[];
+  mediaCategories?: Array<{
+    id: number;
+    title?: { romaji?: string | null; english?: string | null; userPreferred?: string | null };
+  }>;
+}
 
-const INITIAL_POSTS: ForumPost[] = [
-  {
-    id: 'p1',
-    category: 'Kaizoku Feedback',
-    title: 'kaizoku UI + Kaizoku HLS Multi-Server Player',
-    body: 'Switch seamlessly between Black (AMOLED), Dark, Light, and Full Glass themes in Settings, while streaming with multi-server extraction, PiP, and 7-minute ahead prefetching.',
-    author: 'KaizokuTeam',
-    votes: 64,
-    voted: false,
-    replies: 14,
-    createdAt: Date.now() - 1000 * 60 * 90,
-  },
-  {
-    id: 'p2',
-    category: 'Recommendations',
-    title: 'Best sakuga & atmospheric anime from recent AniList seasons?',
-    body: 'Check out the Discover trailer strip and Trending filters — drop your favorite atmospheric fantasy and sci-fi series below!',
-    author: 'SakugaArchive',
-    votes: 42,
-    voted: false,
-    replies: 9,
-    createdAt: Date.now() - 1000 * 60 * 240,
-  },
-  {
-    id: 'p3',
-    category: 'General',
-    title: 'Pro Tip: Player Touch Gestures & Miniplayer',
-    body: 'Double-tap left/right to seek 10s, hold anywhere for 2x speed, swipe up for landscape fullscreen, and swipe down in portrait to pop into a draggable miniplayer!',
-    author: 'LayoutLab',
-    votes: 29,
-    voted: false,
-    replies: 5,
-    createdAt: Date.now() - 1000 * 60 * 400,
-  },
+const DEFAULT_CATEGORIES: ForumCategory[] = [
+  { id: 1, name: 'Anime' },
+  { id: 5, name: 'General' },
+  { id: 7, name: 'Recommendations' },
+  { id: 8, name: 'Release Discussion' },
+  { id: 4, name: 'News' },
+  { id: 9, name: 'Site Feedback' },
 ];
 
+function stripCommentHtml(raw: string): string {
+  return String(raw || '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>/gi, '\n\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function formatAgoSec(sec: number): string {
+  if (!sec) return '';
+  const diff = Math.max(0, Math.floor(Date.now() / 1000) - sec);
+  if (diff < 60) return 'just now';
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  return `${Math.floor(diff / 86400)}d ago`;
+}
+
 /* ==========================================================================
-   COMMUNITY SCREEN
+   COMMUNITY SCREEN (Live AniList Discussions — Zero Dummy Data)
    ========================================================================== */
 export function CommunityScreen() {
+  const navigation = useNavigation<any>();
   const insets = useSafeAreaInsets();
-  const { palette, anilistUser } = useApp();
-  const { user } = useAuth() as { user: { displayName?: string; email?: string } | null };
+  const { palette, anilistUser, settings, openAuth } = useApp();
   const { onScrollY } = useChrome();
 
-  const [category, setCategory] = useState<(typeof FORUM_CATEGORIES)[number]>('All');
+  const [selectedCatId, setSelectedCatId] = useState<number>(0);
   const [sort, setSort] = useState<'latest' | 'hot' | 'top'>('hot');
-  const [posts, setPosts] = useState<ForumPost[]>(INITIAL_POSTS);
+  const [searchText, setSearchText] = useState('');
+  const [threads, setThreads] = useState<CommunityThreadItem[]>([]);
+  const [page, setPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
   const [composerOpen, setComposerOpen] = useState(false);
   const [draftTitle, setDraftTitle] = useState('');
   const [draftBody, setDraftBody] = useState('');
-  const [draftCat, setDraftCat] = useState<(typeof FORUM_CATEGORIES)[number]>('General');
+  const [draftCatId, setDraftCatId] = useState<number>(1);
+  const [posting, setPosting] = useState(false);
+
+  const [expandedId, setExpandedId] = useState<number | null>(null);
+  const [repliesByThread, setRepliesByThread] = useState<Record<number, any[]>>({});
+  const [loadingRepliesId, setLoadingRepliesId] = useState<number | null>(null);
+  const [replyDrafts, setReplyDrafts] = useState<Record<number, string>>({});
+
+  const loadThreads = useCallback(
+    async (targetPage: number, append: boolean) => {
+      if (!append) setLoading(true);
+      setErrorMsg(null);
+      try {
+        const token = await AsyncStorage.getItem('@anilist_token');
+        const res = await fetchCommunityThreads({
+          page: targetPage,
+          perPage: 25,
+          sort,
+          categoryId: selectedCatId > 0 ? selectedCatId : null,
+          token,
+        });
+        const list = Array.isArray(res?.threads) ? res.threads : [];
+        setThreads((prev) => {
+          if (!append) return list;
+          const seen = new Set(prev.map((t) => t.id));
+          return [...prev, ...list.filter((t: CommunityThreadItem) => !seen.has(t.id))];
+        });
+        setPage(targetPage);
+        setHasMore(Boolean(res?.hasMore));
+      } catch (e: any) {
+        setErrorMsg(e?.message || 'Unable to fetch community discussions.');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [sort, selectedCatId]
+  );
 
   useEffect(() => {
-    AsyncStorage.getItem(COMMUNITY_STORAGE_KEY)
-      .then((raw) => {
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed) && parsed.length > 0) setPosts(parsed);
-        }
-      })
-      .catch(() => { });
-  }, []);
+    void loadThreads(1, false);
+  }, [loadThreads]);
 
-  const persistPosts = (next: ForumPost[]) => {
-    setPosts(next);
-    AsyncStorage.setItem(COMMUNITY_STORAGE_KEY, JSON.stringify(next)).catch(() => { });
+  const categories = useMemo(() => {
+    const map = new Map<number, string>();
+    for (const c of DEFAULT_CATEGORIES) map.set(c.id, c.name);
+    for (const t of threads) {
+      for (const c of t.categories || []) {
+        if (c?.id && c?.name && !map.has(c.id)) map.set(c.id, c.name);
+      }
+    }
+    return Array.from(map.entries()).map(([id, name]) => ({ id, name }));
+  }, [threads]);
+
+  const visibleThreads = useMemo(() => {
+    const q = searchText.trim().toLowerCase();
+    if (!q) return threads;
+    return threads.filter(
+      (t) =>
+        t.title.toLowerCase().includes(q) ||
+        t.body.toLowerCase().includes(q) ||
+        (t.user?.name || '').toLowerCase().includes(q)
+    );
+  }, [threads, searchText]);
+
+  const requireAnilistToken = async (): Promise<string | null> => {
+    const token = await AsyncStorage.getItem('@anilist_token');
+    if (!token || !anilistUser) {
+      Alert.alert(
+        'AniList Required',
+        'Connect your AniList account to post discussions, reply, or vote.',
+        [
+          { text: 'Cancel', style: 'cancel' },
+          { text: 'Connect AniList', onPress: () => openAuth('signin') },
+        ]
+      );
+      return null;
+    }
+    return token;
   };
 
-  const visiblePosts = useMemo(() => {
-    const filtered = category === 'All' ? posts : posts.filter((p) => p.category === category);
-    return [...filtered].sort((a, b) => {
-      if (sort === 'top') return b.votes - a.votes;
-      if (sort === 'latest') return b.createdAt - a.createdAt;
-      return b.votes + b.replies * 2 - (a.votes + a.replies * 2);
-    });
-  }, [category, posts, sort]);
+  const handleVote = async (thread: CommunityThreadItem) => {
+    const token = await requireAnilistToken();
+    if (!token) return;
+    try {
+      const updated = await toggleThreadLike(token, thread.id);
+      setThreads((prev) =>
+        prev.map((t) =>
+          t.id === thread.id
+            ? {
+              ...t,
+              likeCount: updated?.likeCount ?? t.likeCount,
+              isLiked: updated?.isLiked ?? !t.isLiked,
+            }
+            : t
+        )
+      );
+    } catch (e: any) {
+      Alert.alert('Vote Failed', e?.message || 'Unable to toggle vote.');
+    }
+  };
 
-  const createPost = () => {
-    if (!draftTitle.trim()) return;
-    const author =
-      user?.displayName || anilistUser?.name || user?.email?.split('@')[0] || 'GuestPirate';
-    const next: ForumPost[] = [
-      {
-        id: String(Date.now()),
-        category: draftCat,
+  const createPost = async () => {
+    if (!draftTitle.trim() || !draftBody.trim()) {
+      Alert.alert('Missing Details', 'Enter both a title and post content.');
+      return;
+    }
+    const token = await requireAnilistToken();
+    if (!token) return;
+    setPosting(true);
+    try {
+      const created = await createCommunityThread(token, {
         title: draftTitle.trim(),
-        body: draftBody.trim() || 'Community discussion post.',
-        author,
-        votes: 1,
-        voted: true,
-        replies: 0,
-        createdAt: Date.now(),
-      },
-      ...posts,
-    ];
-    persistPosts(next);
-    setDraftTitle('');
-    setDraftBody('');
-    setComposerOpen(false);
+        body: draftBody.trim(),
+        categoryIds: [draftCatId],
+      });
+      if (created) setThreads((prev) => [created, ...prev]);
+      setDraftTitle('');
+      setDraftBody('');
+      setComposerOpen(false);
+    } catch (e: any) {
+      Alert.alert('Post Failed', e?.message || 'Could not publish discussion.');
+    } finally {
+      setPosting(false);
+    }
+  };
+
+  const toggleExpandThread = async (threadId: number) => {
+    if (expandedId === threadId) {
+      setExpandedId(null);
+      return;
+    }
+    setExpandedId(threadId);
+    if (!repliesByThread[threadId]) {
+      setLoadingRepliesId(threadId);
+      try {
+        const token = await AsyncStorage.getItem('@anilist_token');
+        const res = await fetchThreadCommentsPage(threadId, 1, token);
+        setRepliesByThread((prev) => ({ ...prev, [threadId]: res.comments || [] }));
+      } catch {
+        // Ignore load errors
+      } finally {
+        setLoadingRepliesId(null);
+      }
+    }
+  };
+
+  const sendReply = async (threadId: number) => {
+    const text = (replyDrafts[threadId] || '').trim();
+    if (!text) return;
+    const token = await requireAnilistToken();
+    if (!token) return;
+    try {
+      await saveThreadComment(token, threadId, text, null);
+      setReplyDrafts((prev) => ({ ...prev, [threadId]: '' }));
+      const res = await fetchThreadCommentsPage(threadId, 1, token);
+      setRepliesByThread((prev) => ({ ...prev, [threadId]: res.comments || [] }));
+      setThreads((prev) =>
+        prev.map((t) => (t.id === threadId ? { ...t, replyCount: t.replyCount + 1 } : t))
+      );
+    } catch (e: any) {
+      Alert.alert('Reply Failed', e?.message || 'Could not post reply.');
+    }
   };
 
   return (
@@ -160,15 +282,26 @@ export function CommunityScreen() {
         style={{
           paddingTop: Math.max(insets.top, 12) + 56,
           paddingHorizontal: 14,
-          gap: 16,
+          gap: 14,
         }}
       >
         <View>
           <Text style={[styles.pageTitle, { color: palette.foreground }]}>Community</Text>
           <Text style={{ color: palette.mutedForeground, fontSize: 13, marginTop: 4 }}>
-            Categorized discussion feed &amp; community notes
+            Live anime discussions powered by AniList
           </Text>
         </View>
+
+        <TextInput
+          value={searchText}
+          onChangeText={setSearchText}
+          placeholder="Filter discussions..."
+          placeholderTextColor={palette.mutedForeground}
+          style={[
+            styles.inputBox,
+            { color: palette.foreground, backgroundColor: palette.secondary, borderColor: palette.border },
+          ]}
+        />
 
         <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 10 }}>
           <SlidingPill
@@ -194,12 +327,32 @@ export function CommunityScreen() {
         </View>
 
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-          {FORUM_CATEGORIES.map((cat) => {
-            const active = category === cat;
+          <TouchableOpacity
+            onPress={() => setSelectedCatId(0)}
+            style={[
+              styles.catChip,
+              {
+                backgroundColor: selectedCatId === 0 ? palette.primary : palette.glassFill,
+                borderColor: selectedCatId === 0 ? palette.primary : palette.glassStroke,
+              },
+            ]}
+          >
+            <Text
+              style={{
+                color: selectedCatId === 0 ? palette.primaryForeground : palette.mutedForeground,
+                fontSize: 12,
+                fontWeight: '700',
+              }}
+            >
+              All
+            </Text>
+          </TouchableOpacity>
+          {categories.map((cat) => {
+            const active = selectedCatId === cat.id;
             return (
               <TouchableOpacity
-                key={cat}
-                onPress={() => setCategory(cat)}
+                key={cat.id}
+                onPress={() => setSelectedCatId(cat.id)}
                 style={[
                   styles.catChip,
                   {
@@ -215,7 +368,7 @@ export function CommunityScreen() {
                     fontWeight: '700',
                   }}
                 >
-                  {cat}
+                  {cat.name}
                 </Text>
               </TouchableOpacity>
             );
@@ -235,12 +388,12 @@ export function CommunityScreen() {
               ]}
             />
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 6 }}>
-              {FORUM_CATEGORIES.filter((c) => c !== 'All').map((c) => {
-                const active = draftCat === c;
+              {categories.map((c) => {
+                const active = draftCatId === c.id;
                 return (
                   <TouchableOpacity
-                    key={c}
-                    onPress={() => setDraftCat(c)}
+                    key={c.id}
+                    onPress={() => setDraftCatId(c.id)}
                     style={[
                       styles.catChip,
                       {
@@ -256,7 +409,7 @@ export function CommunityScreen() {
                         fontWeight: '700',
                       }}
                     >
-                      {c}
+                      {c.name}
                     </Text>
                   </TouchableOpacity>
                 );
@@ -289,79 +442,178 @@ export function CommunityScreen() {
                 </Text>
               </TouchableOpacity>
               <TouchableOpacity
-                onPress={createPost}
-                style={[styles.primaryPill, { backgroundColor: palette.primary }]}
+                disabled={posting}
+                onPress={() => void createPost()}
+                style={[styles.primaryPill, { backgroundColor: palette.primary, opacity: posting ? 0.6 : 1 }]}
               >
                 <Text style={{ color: palette.primaryForeground, fontSize: 12, fontWeight: '800' }}>
-                  Publish
+                  {posting ? 'Publishing...' : 'Publish'}
                 </Text>
               </TouchableOpacity>
             </View>
           </KaizokuPanel>
         )}
 
-        <View style={{ gap: 12 }}>
-          {visiblePosts.map((post) => (
-            <KaizokuPanel key={post.id} style={styles.postCard}>
+        {errorMsg ? (
+          <KaizokuPanel style={{ padding: 16, gap: 10 }}>
+            <Text style={{ color: '#f87171', fontSize: 13 }}>{errorMsg}</Text>
+            <TouchableOpacity
+              onPress={() => void loadThreads(1, false)}
+              style={[styles.primaryPill, { backgroundColor: palette.secondary, alignSelf: 'flex-start' }]}
+            >
+              <Text style={{ color: palette.foreground, fontSize: 12, fontWeight: '700' }}>Retry</Text>
+            </TouchableOpacity>
+          </KaizokuPanel>
+        ) : null}
+
+        {loading ? (
+          <View style={{ paddingVertical: 40, alignItems: 'center' }}>
+            <ActivityIndicator size="small" color={palette.primary} />
+          </View>
+        ) : (
+          <View style={{ gap: 12 }}>
+            {visibleThreads.map((post) => {
+              const expanded = expandedId === post.id;
+              const replies = repliesByThread[post.id] || [];
+              return (
+                <KaizokuPanel key={post.id} style={{ padding: 14, gap: 10 }}>
+                  <View style={{ flexDirection: 'row', gap: 12, alignItems: 'flex-start' }}>
+                    <TouchableOpacity
+                      onPress={() => void handleVote(post)}
+                      style={[
+                        styles.voteBtn,
+                        { backgroundColor: post.isLiked ? palette.primary : palette.secondary },
+                      ]}
+                    >
+                      <Ionicons
+                        name="arrow-up"
+                        size={16}
+                        color={post.isLiked ? palette.primaryForeground : palette.mutedForeground}
+                      />
+                      <Text
+                        style={{
+                          color: post.isLiked ? palette.primaryForeground : palette.foreground,
+                          fontSize: 12,
+                          fontWeight: '800',
+                        }}
+                      >
+                        {post.likeCount}
+                      </Text>
+                    </TouchableOpacity>
+
+                    <View style={{ flex: 1, gap: 5 }}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                        {(post.categories || []).slice(0, 2).map((c) => (
+                          <View key={c.id} style={[styles.tagPill, { backgroundColor: palette.secondary }]}>
+                            <Text style={{ color: palette.foreground, fontSize: 11, fontWeight: '700' }}>
+                              {c.name}
+                            </Text>
+                          </View>
+                        ))}
+                        {(post.mediaCategories || []).slice(0, 1).map((m) => (
+                          <TouchableOpacity
+                            key={m.id}
+                            onPress={() => navigation.navigate('Info', { id: m.id })}
+                            style={[styles.tagPill, { backgroundColor: palette.primary }]}
+                          >
+                            <Text style={{ color: palette.primaryForeground, fontSize: 11, fontWeight: '700' }}>
+                              {getDisplayTitle(m as any, settings.titleLanguage)}
+                            </Text>
+                          </TouchableOpacity>
+                        ))}
+                        <Text style={{ color: palette.mutedForeground, fontSize: 11.5 }}>
+                          by {post.user?.name || 'User'} · {formatAgoSec(post.repliedAt || post.createdAt)}
+                        </Text>
+                      </View>
+
+                      <TouchableOpacity onPress={() => void toggleExpandThread(post.id)}>
+                        <Text style={{ color: palette.foreground, fontSize: 15, fontWeight: '800' }}>
+                          {post.title}
+                        </Text>
+                        {post.body ? (
+                          <Text
+                            numberOfLines={expanded ? undefined : 3}
+                            style={{ color: palette.mutedForeground, fontSize: 12.5, lineHeight: 18, marginTop: 4 }}
+                          >
+                            {post.body}
+                          </Text>
+                        ) : null}
+                      </TouchableOpacity>
+
+                      <TouchableOpacity
+                        onPress={() => void toggleExpandThread(post.id)}
+                        style={{ flexDirection: 'row', alignItems: 'center', gap: 6, paddingTop: 4 }}
+                      >
+                        <Ionicons name="chatbubble-outline" size={13} color={palette.mutedForeground} />
+                        <Text style={{ color: palette.mutedForeground, fontSize: 11.5, fontWeight: '700' }}>
+                          {post.replyCount} replies · {post.viewCount} views
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+
+                  {expanded && (
+                    <View style={{ borderTopWidth: 1, borderTopColor: palette.border, paddingTop: 10, gap: 8 }}>
+                      <View style={{ flexDirection: 'row', gap: 8 }}>
+                        <TextInput
+                          value={replyDrafts[post.id] || ''}
+                          onChangeText={(txt) => setReplyDrafts((prev) => ({ ...prev, [post.id]: txt }))}
+                          placeholder="Write a reply..."
+                          placeholderTextColor={palette.mutedForeground}
+                          style={[
+                            styles.inputBox,
+                            { flex: 1, color: palette.foreground, backgroundColor: palette.secondary, borderColor: palette.border },
+                          ]}
+                        />
+                        <TouchableOpacity
+                          onPress={() => void sendReply(post.id)}
+                          style={[styles.primaryPill, { backgroundColor: palette.primary }]}
+                        >
+                          <Text style={{ color: palette.primaryForeground, fontSize: 12, fontWeight: '800' }}>
+                            Reply
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      {loadingRepliesId === post.id ? (
+                        <ActivityIndicator size="small" color={palette.primary} />
+                      ) : replies.length === 0 ? (
+                        <Text style={{ color: palette.mutedForeground, fontSize: 12 }}>
+                          No replies yet.
+                        </Text>
+                      ) : (
+                        replies.map((r) => (
+                          <View
+                            key={String(r.id)}
+                            style={{ backgroundColor: palette.secondary, borderRadius: 12, padding: 10, gap: 4 }}
+                          >
+                            <Text style={{ color: palette.foreground, fontSize: 12, fontWeight: '700' }}>
+                              {r.user?.name || 'User'} · {formatAgoSec(r.createdAt || 0)}
+                            </Text>
+                            <Text style={{ color: palette.mutedForeground, fontSize: 12, lineHeight: 17 }}>
+                              {stripCommentHtml(r.comment || '')}
+                            </Text>
+                          </View>
+                        ))
+                      )}
+                    </View>
+                  )}
+                </KaizokuPanel>
+              );
+            })}
+
+            {hasMore && (
               <TouchableOpacity
-                onPress={() =>
-                  persistPosts(
-                    posts.map((p) =>
-                      p.id === post.id
-                        ? { ...p, voted: !p.voted, votes: p.voted ? p.votes - 1 : p.votes + 1 }
-                        : p
-                    )
-                  )
-                }
-                style={[
-                  styles.voteBtn,
-                  { backgroundColor: post.voted ? palette.primary : palette.secondary },
-                ]}
+                onPress={() => void loadThreads(page + 1, true)}
+                style={[styles.primaryPill, { backgroundColor: palette.secondary, alignSelf: 'center' }]}
               >
-                <Ionicons
-                  name="arrow-up"
-                  size={16}
-                  color={post.voted ? palette.primaryForeground : palette.mutedForeground}
-                />
-                <Text
-                  style={{
-                    color: post.voted ? palette.primaryForeground : palette.foreground,
-                    fontSize: 12,
-                    fontWeight: '800',
-                  }}
-                >
-                  {post.votes}
+                <Text style={{ color: palette.foreground, fontSize: 12, fontWeight: '700' }}>
+                  Load more discussions
                 </Text>
               </TouchableOpacity>
-
-              <View style={{ flex: 1, gap: 5 }}>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                  <View style={[styles.tagPill, { backgroundColor: palette.secondary }]}>
-                    <Text style={{ color: palette.foreground, fontSize: 11, fontWeight: '700' }}>
-                      {post.category}
-                    </Text>
-                  </View>
-                  <Text style={{ color: palette.mutedForeground, fontSize: 11.5 }}>
-                    by {post.author}
-                  </Text>
-                </View>
-
-                <Text style={{ color: palette.foreground, fontSize: 15, fontWeight: '800' }}>
-                  {post.title}
-                </Text>
-                <Text style={{ color: palette.mutedForeground, fontSize: 12.5, lineHeight: 18 }}>
-                  {post.body}
-                </Text>
-                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5, paddingTop: 2 }}>
-                  <Ionicons name="chatbubble-outline" size={13} color={palette.mutedForeground} />
-                  <Text style={{ color: palette.mutedForeground, fontSize: 11.5 }}>
-                    {post.replies} replies
-                  </Text>
-                </View>
-              </View>
-            </KaizokuPanel>
-          ))}
-        </View>
+            )}
+          </View>
+        )}
       </View>
 
       <SiteFooter />

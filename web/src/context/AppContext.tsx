@@ -8,6 +8,7 @@ import React, {
   useState,
 } from 'react';
 import { toast } from 'sonner';
+import { mergeCloudEntries, readCloudLibrary } from '../../../src/api/firebaseLibrary';
 import {
   applyNativeChromeVars,
   bridgeCall,
@@ -22,6 +23,15 @@ import type {
   WatchlistEntry,
   WatchlistStatus,
 } from '../types/anime';
+import {
+  deleteAniListWatchlistEntry,
+  extractAniListToken,
+  fetchAniListViewerProfile,
+  fetchAniListWatchlist,
+  saveAniListWatchlistEntry,
+  syncAniListEpisodeProgress,
+  type AniListViewerProfile,
+} from '../../../src/api/anilistSync';
 
 const STORAGE_KEYS = {
   settings: 'kaizoku_study_settings_v251',
@@ -29,6 +39,8 @@ const STORAGE_KEYS = {
   history: 'kaizoku_study_history_v1',
   announcements: 'kaizoku_study_announcements_v1',
   user: 'kaizoku_study_user_v1',
+  webAnilistToken: 'kaizoku_web_anilist_token_v1',
+  webAnilistUser: 'kaizoku_web_anilist_user_v1',
 };
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -73,11 +85,7 @@ export interface DemoUser {
   uid?: string | null;
 }
 
-export interface AniListViewerProfile {
-  id: number;
-  name: string;
-  avatar?: { large?: string; medium?: string };
-}
+export type { AniListViewerProfile };
 
 export type SettingsTab =
   | 'profile'
@@ -131,6 +139,8 @@ interface AppContextValue {
   setAmbientArtwork: (selection: AmbientSelection | null) => void;
   user: DemoUser | null;
   anilistUser: AniListViewerProfile | null;
+  anilistSyncing: boolean;
+  syncAniListWatchlist: (options?: { silent?: boolean }) => Promise<void>;
   loginDemo: (username: string, provider?: 'local' | 'anilist') => void;
   logoutDemo: () => void;
   signInFirebase: (email: string, password: string) => Promise<void>;
@@ -191,6 +201,27 @@ function normalizePreferredProvider(rawPref?: string | null): string | undefined
   return rawPref;
 }
 
+function restoreSettings(raw: Record<string, any> = {}, base = DEFAULT_SETTINGS): AppSettings {
+  const mapped = {
+    ...raw,
+    autoplay: raw.autoplay ?? raw.autoPlay,
+    autoplayNext: raw.autoplayNext ?? raw.autoNext,
+    autoSkipIntroOutro: raw.autoSkipIntroOutro ?? raw.autoSkip,
+    adultContent: raw.adultContent ?? (typeof raw.hideAdult === 'boolean' ? !raw.hideAdult : undefined),
+    preferredProvider: normalizePreferredProvider(raw.preferredProvider || raw.preferredServer),
+  } as Partial<AppSettings>;
+  const settings = { ...base };
+  for (const key of Object.keys(settings) as (keyof AppSettings)[]) {
+    if (typeof mapped[key] === typeof settings[key]) Object.assign(settings, { [key]: mapped[key] });
+  }
+  if (base === DEFAULT_SETTINGS && !raw.pinMigratedV2) settings.pinPlayerOnMobile = false;
+  if (base === DEFAULT_SETTINGS && !raw.episodeLayoutMigratedV1) settings.episodeListLayout = 'image';
+  return { ...settings, pinMigratedV2: true, episodeLayoutMigratedV1: true };
+}
+
+const historyById = (entries: HistoryItem[]): Record<number, HistoryItem> =>
+  Object.fromEntries(entries.map(entry => [entry.anime.id, entry]));
+
 function buildAniListUser(al: AniListViewerProfile): DemoUser {
   const cleanName = String(al.name || 'AniList User').trim() || 'AniList User';
   return {
@@ -198,7 +229,7 @@ function buildAniListUser(al: AniListViewerProfile): DemoUser {
     username: cleanName,
     provider: 'anilist',
     avatarColor: '#02a9ff',
-    avatarUrl: al.avatar?.medium || null,
+    avatarUrl: al.avatar?.large || al.avatar?.medium || null,
   };
 }
 
@@ -236,9 +267,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<DemoUser | null>(() =>
     loadJson<DemoUser | null>(STORAGE_KEYS.user, null)
   );
-  const [anilistUser, setAnilistUser] = useState<AniListViewerProfile | null>(null);
-  const anilistUserRef = useRef<AniListViewerProfile | null>(null);
+  const [anilistUser, setAnilistUser] = useState<AniListViewerProfile | null>(() =>
+    isNativeWebView() ? null : loadJson<AniListViewerProfile | null>(STORAGE_KEYS.webAnilistUser, null)
+  );
+  const [anilistSyncing, setAnilistSyncing] = useState(false);
+  const anilistUserRef = useRef<AniListViewerProfile | null>(anilistUser);
   anilistUserRef.current = anilistUser;
+  const settingsRef = useRef<AppSettings>(settings);
+  settingsRef.current = settings;
+  const watchlistRef = useRef<Record<number, WatchlistEntry>>(watchlist);
+  watchlistRef.current = watchlist;
+  const syncingAnilistRef = useRef(false);
+  const lastSyncedAlIdRef = useRef<number | null>(null);
+  const autoSyncedEpsRef = useRef<Set<string>>(new Set());
 
   const [ambientArtwork, setAmbientArtwork] = useState<AmbientSelection | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -252,7 +293,18 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [theaterMode, setTheaterMode] = useState(false);
   const [lightsOff, setLightsOff] = useState(false);
 
-  const suppressingNativeEchoRef = useRef(false);
+  const [accountUid, setAccountUid] = useState<string | null | undefined>(undefined);
+  const [cacheReadFailed, setCacheReadFailed] = useState(false);
+  const [restoreAttempt, setRestoreAttempt] = useState(0);
+  const [cacheUid, setCacheUid] = useState<string | null | undefined>(undefined);
+  const activeUid = useRef<string | null | undefined>(undefined);
+  const legacy = useRef({ uid: user?.provider === 'firebase' ? user.uid : null, settings, history, watchlist });
+  const historyRef = useRef(history);
+  historyRef.current = history;
+  const previousList = useRef(watchlist);
+  const previousSettings = useRef(settings);
+  const historyClearVersion = useRef(0);
+  const libraryReady = !isNativeWebView() || (cacheUid !== undefined && accountUid === cacheUid);
 
   // Hydrate initial native storage, auth & safe area on mount
   useEffect(() => {
@@ -267,18 +319,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         : anilistUserRef.current;
 
       if (hasAnilistKey) {
+        const wasConnected = Boolean(anilistUserRef.current);
         anilistUserRef.current = nextAl;
         setAnilistUser(nextAl);
+        if (wasConnected && !nextAl) {
+          lastSyncedAlIdRef.current = null;
+          autoSyncedEpsRef.current.clear();
+          setWatchlist((prev) => {
+            const next: Record<number, WatchlistEntry> = {};
+            for (const [idStr, entry] of Object.entries(prev)) {
+              if (!entry.fromAniList) next[Number(idStr)] = entry;
+            }
+            return next;
+          });
+        }
       }
 
       if (hasFirebaseKey) {
+        activeUid.current = payload.firebaseUser?.uid ?? null;
+        setAccountUid(activeUid.current);
         if (payload.firebaseUser) {
           const fu = payload.firebaseUser;
           setUser({
             uid: fu.uid,
             email: fu.email,
             username: fu.displayName || fu.email?.split('@')[0] || 'Kaizoku User',
-            avatarUrl: fu.photoURL || nextAl?.avatar?.medium || null,
+            avatarUrl: fu.photoURL || nextAl?.avatar?.large || nextAl?.avatar?.medium || null,
             provider: 'firebase',
             avatarColor: '#4ade80',
           });
@@ -296,7 +362,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         if (prev?.provider === 'firebase') {
           return {
             ...prev,
-            avatarUrl: prev.avatarUrl || nextAl?.avatar?.medium || null,
+            avatarUrl: prev.avatarUrl || nextAl?.avatar?.large || nextAl?.avatar?.medium || null,
           };
         }
         if (nextAl) {
@@ -308,42 +374,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
     const unsubHydrate = onNativeEvent<any>('NATIVE_HYDRATE', (payload) => {
       if (!payload) return;
-      suppressingNativeEchoRef.current = true;
-      try {
-        applyNativeChromeVars({
-          safeTop: payload.safeTop,
-          safeBottom: payload.safeBottom,
-          miniplayerInset: payload.miniplayerActive ? 68 : 0,
+      applyNativeChromeVars({
+        safeTop: payload.safeTop,
+        safeBottom: payload.safeBottom,
+        miniplayerInset: payload.miniplayerActive ? 68 : 0,
+      });
+      if (payload.settings && payload.uid === activeUid.current) {
+        setSettings(prev => {
+          const next = { ...prev, ...payload.settings };
+          previousSettings.current = next;
+          return next;
         });
-        if (payload.settings) {
-          setSettings((prev) => {
-            const incoming = payload.settings as Partial<AppSettings>;
-            const next: AppSettings = { ...prev, ...incoming };
-            const mapped = normalizePreferredProvider(next.preferredProvider);
-            if (mapped) next.preferredProvider = mapped;
-            if (!incoming.pinMigratedV2 && !prev.pinMigratedV2) {
-              next.pinPlayerOnMobile = false;
-              next.pinMigratedV2 = true;
-            }
-            if (!incoming.episodeLayoutMigratedV1 && !prev.episodeLayoutMigratedV1) {
-              next.episodeListLayout = 'image';
-              next.episodeLayoutMigratedV1 = true;
-            }
-            return next;
-          });
-        }
-        if (payload.watchlist && Object.keys(payload.watchlist).length > 0) {
-          setWatchlist(payload.watchlist);
-        }
-        if (Array.isArray(payload.history) && payload.history.length > 0) {
-          setHistory(payload.history);
-        }
-        syncNativeAuthState(payload);
-      } finally {
-        window.setTimeout(() => {
-          suppressingNativeEchoRef.current = false;
-        }, 50);
       }
+      syncNativeAuthState(payload);
     });
 
     const unsubAuth = onNativeEvent<any>('AUTH_STATE', (payload) => {
@@ -356,27 +399,121 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       watchedSeconds: number;
       durationSeconds: number;
       audio: 'sub' | 'dub';
+      completed?: boolean;
     }>('PLAYER_PROGRESS', (p) => {
       if (!p?.anime) return;
-      suppressingNativeEchoRef.current = true;
-      setHistory((prev) => {
-        const filtered = prev.filter((item) => item.anime.id !== p.anime.id);
-        const totalEpisodes =
-          p.anime.episodes || p.anime.subCount || Math.max(p.episode, 12);
-        const entry: HistoryItem = {
-          anime: p.anime,
-          episode: p.episode,
-          totalEpisodes,
-          watchedSeconds: p.watchedSeconds,
-          durationSeconds: p.durationSeconds,
-          audio: p.audio,
-          watchedAt: Date.now(),
-        };
-        return [entry, ...filtered].slice(0, 40);
-      });
-      window.setTimeout(() => {
-        suppressingNativeEchoRef.current = false;
-      }, 40);
+      if (!settingsRef.current.pauseHistory && (p.watchedSeconds > 0 || p.completed)) {
+        setHistory((prev) => {
+          const filtered = prev.filter((item) => item.anime.id !== p.anime.id);
+          const totalEpisodes =
+            p.anime.episodes || p.anime.subCount || Math.max(p.episode, 12);
+          const entry: HistoryItem = {
+            anime: p.anime,
+            episode: p.episode,
+            totalEpisodes,
+            watchedSeconds: p.watchedSeconds,
+            durationSeconds: p.durationSeconds,
+            audio: p.audio,
+            watchedAt: Date.now(),
+          };
+          return [entry, ...filtered].slice(0, 40);
+        });
+      }
+
+      const pct =
+        p.durationSeconds > 0 ? (p.watchedSeconds / p.durationSeconds) * 100 : 0;
+      const reachedThreshold =
+        Boolean(p.completed) ||
+        (p.durationSeconds > 0 && pct >= settingsRef.current.syncThreshold);
+      const syncKey = `${p.anime.id}:${p.episode}`;
+
+      if (
+        settingsRef.current.autoSync &&
+        reachedThreshold &&
+        !autoSyncedEpsRef.current.has(syncKey)
+      ) {
+        autoSyncedEpsRef.current.add(syncKey);
+        const existingEntry = watchlistRef.current[p.anime.id];
+        const totalEps =
+          p.anime.episodes || p.anime.subCount || existingEntry?.anime?.episodes || null;
+        const nextProgress = Math.max(existingEntry?.progress ?? 0, p.episode);
+        const nextStatus: WatchlistStatus =
+          totalEps && nextProgress >= totalEps && existingEntry?.status !== 'REWATCHING'
+            ? 'COMPLETED'
+            : !existingEntry || existingEntry.status === 'PLANNING'
+              ? 'WATCHING'
+              : existingEntry.status;
+
+        if (
+          !existingEntry ||
+          nextProgress > existingEntry.progress ||
+          existingEntry.status === 'PLANNING'
+        ) {
+          setWatchlist((prev) => {
+            const cur = prev[p.anime.id];
+            return {
+              ...prev,
+              [p.anime.id]: {
+                anime: cur?.anime || p.anime,
+                status: nextStatus,
+                progress: nextProgress,
+                score: cur?.score ?? 0,
+                favorite: cur?.favorite ?? false,
+                notes: cur?.notes ?? '',
+                fromAniList: cur?.fromAniList ?? Boolean(anilistUserRef.current),
+                updatedAt: Date.now(),
+              },
+            };
+          });
+        }
+
+        if (anilistUserRef.current) {
+          const syncPromise = isNativeWebView()
+            ? bridgeCall<{
+                synced: boolean;
+                status: WatchlistStatus;
+                progress: number;
+              }>('ANILIST_SYNC_PROGRESS', {
+                mediaId: p.anime.id,
+                episode: p.episode,
+                totalEpisodes: totalEps,
+              })
+            : (() => {
+                const webToken = localStorage.getItem(STORAGE_KEYS.webAnilistToken);
+                return webToken
+                  ? syncAniListEpisodeProgress(webToken, {
+                      mediaId: p.anime.id,
+                      episode: p.episode,
+                      totalEpisodes: totalEps,
+                    })
+                  : Promise.resolve(null);
+              })();
+
+          void syncPromise
+            .then((res) => {
+              if (res?.synced) {
+                setWatchlist((prev) => {
+                  const cur = prev[p.anime.id];
+                  if (!cur) return prev;
+                  return {
+                    ...prev,
+                    [p.anime.id]: {
+                      ...cur,
+                      status: res.status,
+                      progress: res.progress,
+                      fromAniList: true,
+                      updatedAt: Date.now(),
+                    },
+                  };
+                });
+                toast.success(`Synced EP ${res.progress} to AniList`);
+              }
+            })
+            .catch(() => {
+              autoSyncedEpsRef.current.delete(syncKey);
+            });
+        }
+      }
     });
 
     postNative('WEB_READY');
@@ -388,39 +525,103 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     };
   }, []);
 
-  // Persist state slices to localStorage & native storage
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(settings));
-    } catch {
-      // Ignore storage quota errors
+    if (accountUid === undefined) return;
+    let cancelled = false;
+    const uid = accountUid;
+    const stale = () => cancelled || uid !== activeUid.current;
+    setCacheUid(undefined);
+    setCacheReadFailed(false);
+    async function restore() {
+      const cached = await bridgeCall('READ_ACCOUNT_CACHE', { uid, legacyUid: legacy.current.uid })
+        .catch(error => {
+          if (!stale()) setCacheReadFailed(true);
+          throw error;
+        });
+      if (stale()) return;
+      const old = (legacy.current.uid ?? null) === uid ? legacy.current : null;
+      const useLegacy = (slice: string) => old && cached.legacySlices?.includes(slice);
+      const localSettings = restoreSettings(cached.settings || (useLegacy('settings') && old?.settings) || {});
+      let localList: Record<number, WatchlistEntry> = cached.watchlist || {};
+      let localHistory: HistoryItem[] = cached.history || [];
+      // Older releases could persist a player update only in WebView storage.
+      if (old && useLegacy('watchlist')) {
+        localList = mergeCloudEntries(localList, localList, Object.values(old.watchlist), e => e.updatedAt);
+      }
+      if (old && useLegacy('history')) {
+        const byId = historyById(localHistory);
+        localHistory = Object.values(mergeCloudEntries(byId, byId, old.history, e => e.watchedAt))
+          .sort((a, b) => b.watchedAt - a.watchedAt);
+      }
+      previousSettings.current = localSettings;
+      previousList.current = localList;
+      settingsRef.current = localSettings;
+      watchlistRef.current = localList;
+      historyRef.current = localHistory;
+      setSettings(localSettings);
+      setWatchlist(localList);
+      setHistory(localHistory);
+      setCacheUid(uid);
+      if (!uid) return;
+      const clearVersion = historyClearVersion.current;
+      const remote = await bridgeCall('READ_FIREBASE_LIBRARY', { uid });
+      if (stale()) return;
+      if (remote.incomplete) toast.error('Some Firebase data could not be loaded');
+      const initialHistory = historyById(localHistory);
+      const cloud = readCloudLibrary(remote.list, remote.history, localList, initialHistory);
+      const mergedList = mergeCloudEntries(localList, watchlistRef.current,
+        Object.values(cloud.watchlist), e => e.updatedAt);
+      previousList.current = mergedList;
+      setWatchlist(mergedList);
+      if (clearVersion === historyClearVersion.current) {
+        const merged = mergeCloudEntries(initialHistory, historyById(historyRef.current),
+          cloud.history, e => e.watchedAt);
+        setHistory(Object.values(merged).sort((a, b) => b.watchedAt - a.watchedAt));
+      }
+      if (remote.settings) {
+        const merged = { ...restoreSettings(remote.settings, localSettings),
+          ...Object.fromEntries(Object.entries(settingsRef.current).filter(([key, value]) =>
+            value !== localSettings[key as keyof AppSettings])) };
+        previousSettings.current = merged;
+        setSettings(merged);
+      }
     }
-    if (!suppressingNativeEchoRef.current) {
-      postNative('SYNC_SETTINGS', { settings, lightsOff });
-    }
-  }, [settings, lightsOff]);
+    void restore().catch(() => {
+      if (stale()) return;
+      toast.error('Could not restore account data');
+    });
+    return () => { cancelled = true; };
+  }, [accountUid, restoreAttempt]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.watchlist, JSON.stringify(watchlist));
-    } catch {
-      // Ignore
+    if (!isNativeWebView()) {
+      try { localStorage.setItem(STORAGE_KEYS.settings, JSON.stringify(settings)); } catch {}
+    } else if (libraryReady && activeUid.current === cacheUid) {
+      const patch = Object.fromEntries(Object.entries(settings).filter(([k, value]) =>
+        previousSettings.current[k as keyof AppSettings] !== value));
+      previousSettings.current = settings;
+      postNative('SYNC_SETTINGS', { uid: cacheUid, settings, patch, lightsOff });
     }
-    if (!suppressingNativeEchoRef.current) {
-      postNative('SYNC_WATCHLIST', { watchlist });
-    }
-  }, [watchlist]);
+  }, [settings, lightsOff, cacheUid, libraryReady]);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(STORAGE_KEYS.history, JSON.stringify(history));
-    } catch {
-      // Ignore
+    if (!isNativeWebView()) {
+      try { localStorage.setItem(STORAGE_KEYS.watchlist, JSON.stringify(watchlist)); } catch {}
+    } else if (libraryReady && activeUid.current === cacheUid) {
+      const changedIds = Object.keys(watchlist).filter(id =>
+        previousList.current[Number(id)] !== watchlist[Number(id)]);
+      previousList.current = watchlist;
+      postNative('SYNC_WATCHLIST', { uid: cacheUid, watchlist, changedIds });
     }
-    if (!suppressingNativeEchoRef.current) {
-      postNative('SYNC_HISTORY', { history });
+  }, [watchlist, cacheUid, libraryReady]);
+
+  useEffect(() => {
+    if (!isNativeWebView()) {
+      try { localStorage.setItem(STORAGE_KEYS.history, JSON.stringify(history)); } catch {}
+    } else if (libraryReady && activeUid.current === cacheUid) {
+      postNative('SYNC_HISTORY', { uid: cacheUid, history });
     }
-  }, [history]);
+  }, [history, cacheUid, libraryReady]);
 
   useEffect(() => {
     try {
@@ -535,27 +736,132 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     toast.success('Settings restored to defaults');
   }, []);
 
+  const syncAniListWatchlist = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!anilistUserRef.current || syncingAnilistRef.current) return;
+      const syncUid = activeUid.current;
+      const viewerId = anilistUserRef.current.id;
+      syncingAnilistRef.current = true;
+      setAnilistSyncing(true);
+      try {
+        let remoteList: Record<number, WatchlistEntry> | null = null;
+        if (isNativeWebView()) {
+          const res = await bridgeCall<{ watchlist: Record<number, WatchlistEntry> }>(
+            'ANILIST_FETCH_LIST'
+          );
+          remoteList = res?.watchlist || null;
+        } else {
+          const webToken = localStorage.getItem(STORAGE_KEYS.webAnilistToken);
+          if (webToken) {
+            remoteList = await fetchAniListWatchlist(webToken, anilistUserRef.current.id);
+          }
+        }
+        if (remoteList && syncUid === activeUid.current && viewerId === anilistUserRef.current?.id) {
+          setWatchlist((prev) => {
+            const next: Record<number, WatchlistEntry> = {};
+            for (const [idStr, entry] of Object.entries(prev)) {
+              if (!entry.fromAniList) {
+                next[Number(idStr)] = entry;
+              }
+            }
+            for (const [idStr, remoteEntry] of Object.entries(remoteList!)) {
+              next[Number(idStr)] = { ...remoteEntry, fromAniList: true };
+            }
+            return next;
+          });
+          if (!options?.silent) {
+            toast.success(
+              `Synced ${Object.keys(remoteList).length} anime from AniList`
+            );
+          }
+        }
+      } catch (err: any) {
+        if (!options?.silent) {
+          toast.error(err?.message || 'Failed to sync AniList watchlist');
+        }
+      } finally {
+        syncingAnilistRef.current = false;
+        setAnilistSyncing(false);
+      }
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (!libraryReady) return;
+    const alId = anilistUser?.id ?? null;
+    if (!alId) {
+      lastSyncedAlIdRef.current = null;
+      return;
+    }
+    if (lastSyncedAlIdRef.current === alId) return;
+    lastSyncedAlIdRef.current = alId;
+    void syncAniListWatchlist({ silent: true });
+  }, [anilistUser?.id, libraryReady, syncAniListWatchlist]);
+
+  const pushAniListEntry = useCallback(
+    (payload: {
+      mediaId: number;
+      status: WatchlistStatus;
+      progress?: number;
+      score?: number;
+      notes?: string;
+      favorite?: boolean;
+    }) => {
+      if (!anilistUserRef.current) return;
+      if (isNativeWebView()) {
+        void bridgeCall('ANILIST_SAVE_LIST_ENTRY', payload).catch((err: any) => {
+          toast.error(err?.message || 'Failed to sync list entry to AniList');
+        });
+      } else {
+        const webToken = localStorage.getItem(STORAGE_KEYS.webAnilistToken);
+        if (webToken) {
+          void saveAniListWatchlistEntry(webToken, payload).catch((err: any) => {
+            toast.error(err?.message || 'Failed to sync list entry to AniList');
+          });
+        }
+      }
+    },
+    []
+  );
+
   const setWatchlistStatus = useCallback(
     (anime: AniListAnime, status: WatchlistStatus) => {
+      const existing = watchlistRef.current[anime.id];
+      const hasAl = Boolean(anilistUserRef.current);
       setWatchlist((prev) => {
-        const existing = prev[anime.id];
+        const cur = prev[anime.id];
         return {
           ...prev,
           [anime.id]: {
             anime,
             status,
-            progress: existing?.progress ?? 0,
-            score: existing?.score ?? 0,
-            favorite: existing?.favorite ?? false,
-            notes: existing?.notes ?? '',
+            progress: cur?.progress ?? 0,
+            score: cur?.score ?? 0,
+            favorite: cur?.favorite ?? false,
+            notes: cur?.notes ?? '',
+            fromAniList: cur?.fromAniList ?? hasAl,
             updatedAt: Date.now(),
           },
         };
       });
+      if (hasAl) {
+        pushAniListEntry({
+          mediaId: anime.id,
+          status,
+          ...(existing
+            ? {
+                progress: existing.progress,
+                score: existing.score,
+                notes: existing.notes,
+              }
+            : {}),
+        });
+      }
       const label = status.charAt(0) + status.slice(1).toLowerCase();
-      toast.success(`Added to ${label}`);
+      toast.success(hasAl ? `Saved to AniList · ${label}` : `Added to ${label}`);
     },
-    []
+    [pushAniListEntry]
   );
 
   const updateWatchlistEntry = useCallback(
@@ -563,24 +869,40 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       anime: AniListAnime,
       patch: Partial<Omit<WatchlistEntry, 'anime' | 'updatedAt'>>
     ) => {
+      const existing = watchlistRef.current[anime.id];
+      const hasAl = Boolean(anilistUserRef.current);
+      const merged = {
+        status: patch.status ?? existing?.status ?? 'WATCHING',
+        progress: patch.progress ?? existing?.progress ?? 0,
+        score: patch.score ?? existing?.score ?? 0,
+        favorite: patch.favorite ?? existing?.favorite ?? false,
+        notes: patch.notes ?? existing?.notes ?? '',
+      };
       setWatchlist((prev) => {
-        const existing = prev[anime.id];
+        const cur = prev[anime.id];
         return {
           ...prev,
           [anime.id]: {
             anime,
-            status: existing?.status ?? 'WATCHING',
-            progress: existing?.progress ?? 0,
-            score: existing?.score ?? 0,
-            favorite: existing?.favorite ?? false,
-            notes: existing?.notes ?? '',
+            status: cur?.status ?? 'WATCHING',
+            progress: cur?.progress ?? 0,
+            score: cur?.score ?? 0,
+            favorite: cur?.favorite ?? false,
+            notes: cur?.notes ?? '',
             ...patch,
+            fromAniList: cur?.fromAniList ?? hasAl,
             updatedAt: Date.now(),
           },
         };
       });
+      if (hasAl) {
+        pushAniListEntry({
+          mediaId: anime.id,
+          ...merged,
+        });
+      }
     },
-    []
+    [pushAniListEntry]
   );
 
   const removeWatchlistEntry = useCallback((animeId: number) => {
@@ -590,7 +912,21 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       return next;
     });
     if (isNativeWebView()) {
-      postNative('REMOVE_WATCHLIST_ITEM', { animeId });
+      postNative('REMOVE_WATCHLIST_ITEM', { uid: activeUid.current, animeId });
+    }
+    if (anilistUserRef.current) {
+      if (isNativeWebView()) {
+        void bridgeCall('ANILIST_DELETE_LIST_ENTRY', { mediaId: animeId }).catch((err: any) => {
+          toast.error(err?.message || 'Failed to remove entry from AniList');
+        });
+      } else {
+        const webToken = localStorage.getItem(STORAGE_KEYS.webAnilistToken);
+        if (webToken) {
+          void deleteAniListWatchlistEntry(webToken, animeId).catch((err: any) => {
+            toast.error(err?.message || 'Failed to remove entry from AniList');
+          });
+        }
+      }
     }
     toast.success('Removed from list');
   }, []);
@@ -625,13 +961,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const removeHistoryItem = useCallback((animeId: number) => {
     setHistory((prev) => prev.filter((item) => item.anime.id !== animeId));
-    postNative('REMOVE_HISTORY_ITEM', { animeId });
+    postNative('REMOVE_HISTORY_ITEM', { uid: activeUid.current, animeId });
     toast('Removed from watch history');
   }, []);
 
   const clearHistory = useCallback(() => {
     setHistory([]);
-    postNative('CLEAR_HISTORY');
+    historyClearVersion.current++;
+    postNative('CLEAR_HISTORY', { uid: activeUid.current });
     toast.success('Watch history cleared');
   }, []);
 
@@ -705,15 +1042,31 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     [loginDemo]
   );
 
+  const clearAniListSyncedEntries = useCallback(() => {
+    lastSyncedAlIdRef.current = null;
+    autoSyncedEpsRef.current.clear();
+    setWatchlist((prev) => {
+      const next: Record<number, WatchlistEntry> = {};
+      for (const [idStr, entry] of Object.entries(prev)) {
+        if (!entry.fromAniList) next[Number(idStr)] = entry;
+      }
+      return next;
+    });
+  }, []);
+
   const logoutDemo = useCallback(() => {
     setUser(null);
     anilistUserRef.current = null;
     setAnilistUser(null);
+    clearAniListSyncedEntries();
     if (isNativeWebView()) {
       postNative('AUTH_SIGN_OUT');
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.webAnilistToken);
+      localStorage.removeItem(STORAGE_KEYS.webAnilistUser);
     }
     toast('Signed out');
-  }, []);
+  }, [clearAniListSyncedEntries]);
 
   const openEditProfile = useCallback(() => {
     if (isNativeWebView()) {
@@ -721,30 +1074,43 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   }, []);
 
-  const connectAniListToken = useCallback(async (token: string) => {
-    if (!isNativeWebView()) return;
-    const res = await bridgeCall<{ anilistUser: AniListViewerProfile }>('ANILIST_CONNECT', {
-      token,
-    });
-    if (res?.anilistUser) {
-      anilistUserRef.current = res.anilistUser;
-      setAnilistUser(res.anilistUser);
+  const connectAniListToken = useCallback(async (rawToken: string) => {
+    const cleanToken = extractAniListToken(rawToken);
+    if (!cleanToken) throw new Error('Missing AniList token');
+    let viewer: AniListViewerProfile | null = null;
+    if (isNativeWebView()) {
+      const res = await bridgeCall<{ anilistUser: AniListViewerProfile }>('ANILIST_CONNECT', {
+        token: cleanToken,
+      });
+      viewer = res?.anilistUser || null;
+    } else {
+      viewer = await fetchAniListViewerProfile(cleanToken);
+      localStorage.setItem(STORAGE_KEYS.webAnilistToken, cleanToken);
+      localStorage.setItem(STORAGE_KEYS.webAnilistUser, JSON.stringify(viewer));
+    }
+    if (viewer) {
+      anilistUserRef.current = viewer;
+      setAnilistUser(viewer);
       setUser((prev) =>
-        prev?.provider === 'firebase' ? prev : buildAniListUser(res.anilistUser)
+        prev?.provider === 'firebase' ? prev : buildAniListUser(viewer!)
       );
-      toast.success(`Connected AniList as ${res.anilistUser.name}`);
+      toast.success(`Connected AniList as ${viewer.name}`);
     }
   }, []);
 
   const disconnectAniList = useCallback(async () => {
     if (isNativeWebView()) {
       await bridgeCall('ANILIST_DISCONNECT');
+    } else {
+      localStorage.removeItem(STORAGE_KEYS.webAnilistToken);
+      localStorage.removeItem(STORAGE_KEYS.webAnilistUser);
     }
     anilistUserRef.current = null;
     setAnilistUser(null);
+    clearAniListSyncedEntries();
     setUser((prev) => (prev?.provider === 'anilist' ? null : prev));
     toast('Disconnected AniList');
-  }, []);
+  }, [clearAniListSyncedEntries]);
 
   const openSettings = useCallback((tab: SettingsTab = 'appearance') => {
     setSettingsTab(tab);
@@ -785,6 +1151,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setAmbientArtwork,
       user,
       anilistUser,
+      anilistSyncing,
+      syncAniListWatchlist,
       loginDemo,
       logoutDemo,
       signInFirebase,
@@ -831,6 +1199,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       ambientArtwork,
       user,
       anilistUser,
+      anilistSyncing,
+      syncAniListWatchlist,
       loginDemo,
       logoutDemo,
       signInFirebase,
@@ -857,6 +1227,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     ]
   );
 
+  if (!libraryReady) return (
+    <div role="status" className="p-4 text-sm">
+      {cacheReadFailed ? (
+        <button onClick={() => setRestoreAttempt(attempt => attempt + 1)}>Retry loading library</button>
+      ) : 'Loading library?'}
+    </div>
+  );
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }
 

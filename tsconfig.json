@@ -3,7 +3,9 @@
   "extends": "expo/tsconfig.base",
   "exclude": [
     "node_modules",
+    "src/data/tmdb proxy",
     "web",
-    "android"
+    "android",
+    "desktop"
   ]
 }

@@ -2,6 +2,7 @@ import { createPortal } from 'react-dom';
 import { ExternalLink, X } from 'lucide-react';
 import { getDisplayTitle } from '../../api/anilist';
 import { useApp } from '../../context/AppContext';
+import { YouTubeEmbed } from '../YouTubeEmbed';
 
 export function TrailerModal() {
   const { trailerAnime, setTrailerAnime, settings } = useApp();
@@ -53,12 +54,16 @@ export function TrailerModal() {
 
         <div className="aspect-video w-full bg-black">
           {isYouTube ? (
-            <iframe
-              src={`https://www.youtube.com/embed/${trailer.id}?autoplay=1&rel=0`}
+            <YouTubeEmbed
+              videoId={trailer.id!}
               title={`${title} trailer`}
-              allow="autoplay; encrypted-media; picture-in-picture; fullscreen"
-              allowFullScreen
-              className="h-full w-full border-0"
+              autoplay
+              fallbackMode="card"
+              fallbackPosterUrl={
+                trailerAnime.bannerImage ||
+                trailerAnime.coverImage.extraLarge ||
+                trailerAnime.coverImage.large
+              }
             />
           ) : (
             <div className="grid h-full w-full place-items-center text-sm text-muted-foreground p-6 text-center">

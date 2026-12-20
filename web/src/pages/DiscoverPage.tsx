@@ -20,6 +20,7 @@ import {
 } from '../api/anilist';
 import { fetchTmdbLogo } from '../api/tmdb';
 import { AddToListButton } from '../components/AddToListMenu';
+import { YouTubeEmbed } from '../components/YouTubeEmbed';
 import { useApp } from '../context/AppContext';
 import type { AniListAnime } from '../types/anime';
 
@@ -159,12 +160,16 @@ export function DiscoverPage() {
                   >
                     {isActive && ytId ? (
                       <>
-                        <iframe
-                          src={`https://www.youtube.com/embed/${ytId}?autoplay=1&mute=${
-                            mutedPreview ? 1 : 0
-                          }&controls=0&loop=1&playlist=${ytId}&modestbranding=1`}
+                        <YouTubeEmbed
+                          videoId={ytId}
                           title={title}
-                          allow="autoplay; encrypted-media"
+                          autoplay
+                          mute={mutedPreview}
+                          controls={false}
+                          loop
+                          modestBranding
+                          fallbackMode="poster"
+                          fallbackPosterUrl={bg}
                           className="h-full w-full border-0 pointer-events-none scale-[1.08]"
                         />
                         <button

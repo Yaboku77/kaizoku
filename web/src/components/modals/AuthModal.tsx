@@ -185,15 +185,28 @@ export function AuthModal() {
             className="tv-control flex h-11 w-full items-center justify-center gap-2 rounded-full bg-[#02a9ff] text-sm font-semibold text-white hover:opacity-95 cursor-pointer"
           >
             <span className="font-extrabold">AL</span>
-            <span>Connect AniList Token</span>
+            <span>Continue with AniList</span>
           </button>
         ) : (
           <div className="space-y-2.5 rounded-2xl bg-secondary/50 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-[0.6875rem] text-muted-foreground">
+                Authorize on AniList, then paste the token or redirect URL below.
+              </p>
+              <a
+                href="https://anilist.co/api/v2/oauth/authorize?client_id=20970&response_type=token"
+                target="_blank"
+                rel="noreferrer"
+                className="shrink-0 rounded-full bg-[#02a9ff] px-3 py-1 text-[0.6875rem] font-semibold text-white"
+              >
+                Get Token
+              </a>
+            </div>
             <input
               type="text"
               value={anilistToken}
               onChange={(e) => setAnilistToken(e.target.value)}
-              placeholder="Paste AniList OAuth token..."
+              placeholder="Paste AniList token or redirect URL..."
               className="h-10 w-full rounded-xl border border-border bg-background/60 px-3 text-xs outline-none focus:border-ring"
             />
             <div className="flex gap-2">
@@ -217,7 +230,7 @@ export function AuthModal() {
         )}
 
         <p className="mt-4 text-center text-[0.6875rem] text-muted-foreground">
-          Sync your watchlist, watch progress, profile avatar, and reactions across devices.
+          Use all Kaizoku features with AniList or Kaizoku Cloud — watchlist, progress sync, comments, reactions &amp; profile.
         </p>
       </div>
     </div>,

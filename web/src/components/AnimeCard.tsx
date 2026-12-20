@@ -39,6 +39,8 @@ export function AnimeCard({
   const slug = slugifyTitle(anime.title.romaji || displayTitle);
   const targetEp = episode ?? anime.subCount ?? 1;
   const preferredAudio =
+    linkToWatch && !anime.subCount && anime.dubCount ? 'dub' :
+    linkToWatch && !anime.dubCount && anime.subCount ? 'sub' :
     audioFilter === 'dub'
       ? 'dub'
       : audioFilter === 'sub'
@@ -50,7 +52,7 @@ export function AnimeCard({
 
   const coverSrc =
     anime.coverImage.large || anime.coverImage.extraLarge || anime.coverImage.medium || '';
-  const subCount = episode ?? anime.subCount ?? 0;
+  const subCount = anime.subCount === 0 ? 0 : episode ?? anime.subCount ?? 0;
   const dubCount = anime.dubCount ?? 0;
   const statusLabel = formatMediaStatus(anime.status);
 

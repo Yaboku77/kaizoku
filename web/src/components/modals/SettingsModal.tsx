@@ -9,6 +9,7 @@ import {
   Keyboard,
   Languages,
   Link2,
+  RefreshCw,
   Search,
   User,
   X,
@@ -22,6 +23,7 @@ import type {
   ThemeMode,
   TitleLanguage,
 } from '../../types/anime';
+import { isDesktopApp } from '../../lib/nativeBridge';
 import { SlidingPill } from '../ui/SlidingPill';
 
 const SIDEBAR_GROUPS: Array<{
@@ -121,6 +123,8 @@ export function SettingsModal() {
     closeSettings,
     user,
     anilistUser,
+    anilistSyncing,
+    syncAniListWatchlist,
     logoutDemo,
     openAuth,
     openEditProfile,
@@ -497,18 +501,22 @@ export function SettingsModal() {
                   </SlidingPill>
                 </div>
 
-                <SwitchRow
-                  label="Pin player on mobile"
-                  description="Keep the 16:9 YouTube-style player docked at the top while scrolling on mobile."
-                  checked={settings.pinPlayerOnMobile}
-                  onChange={(v) => updateSettings({ pinPlayerOnMobile: v })}
-                />
-                <SwitchRow
-                  label="Docked Miniplayer"
-                  description="Minimize player into a docked bar when swiping down or browsing other pages."
-                  checked={settings.miniplayer !== false}
-                  onChange={(v) => updateSettings({ miniplayer: v })}
-                />
+                {!isDesktopApp() && (
+                  <>
+                    <SwitchRow
+                      label="Pin player on mobile"
+                      description="Keep the 16:9 YouTube-style player docked at the top while scrolling on mobile."
+                      checked={settings.pinPlayerOnMobile}
+                      onChange={(v) => updateSettings({ pinPlayerOnMobile: v })}
+                    />
+                    <SwitchRow
+                      label="Docked Miniplayer"
+                      description="Minimize player into a docked bar when swiping down or browsing other pages."
+                      checked={settings.miniplayer !== false}
+                      onChange={(v) => updateSettings({ miniplayer: v })}
+                    />
+                  </>
+                )}
                 <SwitchRow
                   label="Ambient Mode"
                   description="Subtle video color glow radiating softly behind the player frame."
@@ -578,6 +586,7 @@ export function SettingsModal() {
                 />
                 <SwitchRow
                   label="Auto sync progress"
+                  description="Automatically update episode progress on your connected AniList list."
                   checked={settings.autoSync}
                   onChange={(v) => updateSettings({ autoSync: v })}
                 />
@@ -631,11 +640,14 @@ export function SettingsModal() {
                       <div>
                         <p className="font-semibold">{user.username}</p>
                         <p className="text-xs text-muted-foreground">
-                          {user.email || `Signed in via ${user.provider}`}
+                          {user.email ||
+                            (user.provider === 'anilist'
+                              ? 'Connected via AniList'
+                              : `Signed in via ${user.provider}`)}
                         </p>
                       </div>
                     </div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       {user.provider === 'firebase' && (
                         <button
                           type="button"
@@ -643,6 +655,17 @@ export function SettingsModal() {
                           className="rounded-full bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground cursor-pointer"
                         >
                           Edit Profile
+                        </button>
+                      )}
+                      {anilistUser && (
+                        <button
+                          type="button"
+                          disabled={anilistSyncing}
+                          onClick={() => void syncAniListWatchlist()}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-[#02a9ff]/15 px-3.5 py-2 text-xs font-semibold text-[#38bdf8] hover:bg-[#02a9ff]/25 cursor-pointer disabled:opacity-60"
+                        >
+                          <RefreshCw className={`size-3.5 ${anilistSyncing ? 'animate-spin' : ''}`} />
+                          <span>{anilistSyncing ? 'Syncing...' : 'Sync AniList'}</span>
                         </button>
                       )}
                       <button
@@ -683,7 +706,7 @@ export function SettingsModal() {
               <div>
                 <h3 className="text-lg font-bold tracking-tight">Connected accounts</h3>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  Connect your AniList account to post comments, sync anime, and view your profile.
+                  Connect your AniList account to sync your watchlist, episode progress, comments, reactions, and profile.
                 </p>
               </div>
               <div className="tv-panel p-4 space-y-3">
@@ -697,18 +720,31 @@ export function SettingsModal() {
                         {anilistUser ? `AniList · ${anilistUser.name}` : 'AniList'}
                       </p>
                       <p className="text-xs text-muted-foreground">
-                        {anilistUser ? 'Connected for comments & profile sync' : 'Generate an OAuth token and paste below'}
+                        {anilistUser
+                          ? 'Connected · Watchlist, progress, comments & profile synced'
+                          : 'Generate an OAuth token and paste below'}
                       </p>
                     </div>
                   </div>
                   {anilistUser ? (
-                    <button
-                      type="button"
-                      onClick={() => void disconnectAniList()}
-                      className="rounded-full bg-secondary px-3.5 py-1.5 text-xs font-semibold cursor-pointer"
-                    >
-                      Disconnect
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={anilistSyncing}
+                        onClick={() => void syncAniListWatchlist()}
+                        className="inline-flex items-center gap-1.5 rounded-full bg-[#02a9ff] px-3.5 py-1.5 text-xs font-semibold text-white cursor-pointer disabled:opacity-60"
+                      >
+                        <RefreshCw className={`size-3.5 ${anilistSyncing ? 'animate-spin' : ''}`} />
+                        <span>{anilistSyncing ? 'Syncing...' : 'Sync List'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void disconnectAniList()}
+                        className="rounded-full bg-secondary px-3.5 py-1.5 text-xs font-semibold cursor-pointer"
+                      >
+                        Disconnect
+                      </button>
+                    </div>
                   ) : (
                     <a
                       href="https://anilist.co/api/v2/oauth/authorize?client_id=20970&response_type=token"
@@ -727,7 +763,7 @@ export function SettingsModal() {
                       type="text"
                       value={alTokenInput}
                       onChange={(e) => setAlTokenInput(e.target.value)}
-                      placeholder="Paste AniList access token..."
+                      placeholder="Paste AniList token or redirect URL..."
                       className="h-9 flex-1 rounded-xl border border-border bg-background/60 px-3 text-xs outline-none focus:border-ring"
                     />
                     <button

@@ -1,135 +1,149 @@
 <h1 align="center"><b>Kaizoku App</b></h1>
 
 <p align="center">
-  <img src="./kaizoku.png" width="200">
+  <img src="./kaizoku.png" width="200" alt="Kaizoku Logo" />
 </p>
 
 <p align="center">
   <a href="https://github.com/Yaboku77/kaizoku/releases/latest">
-    <img src="https://img.shields.io/github/downloads/Yaboku77/kaizoku/total?style=for-the-badge&color=22c55e&logo=android&label=Download%20APK" alt="Download APK" />
+    <img src="https://img.shields.io/github/downloads/Yaboku77/kaizoku/total?style=for-the-badge&color=22c55e&logo=github&label=Downloads" alt="Downloads" />
   </a>
 </p>
 
-Kaizoku is a premium anime streaming mobile app built with React Native and Expo. It combines browsing, search, detailed anime information, a high-quality video player, and watchlist tracking in a polished UI.
-
-## What is this project?
-
-This repository is a React Native (Expo) application for a premium anime streaming experience. It includes:
-
-- A home screen with trending and featured anime carousels
-- Anime discovery, advanced search, and detailed information screens
-- A powerful built-in video player with Picture-in-Picture (PiP) support
-- Progress tracking and custom watchlists synchronized across devices
-- A daily airing schedule for currently releasing anime
-
-## Core functionality
-
-The app delivers several main functions:
-
-- **Browse anime** through category, trending, and search interfaces
-- **View detailed media pages** with episode access and character information
-- **Watch anime** using a high-quality player with PiP, background audio, and skip intro/outro controls
-- **Track user progress** via cloud sync and watch history
-- **Manage a custom watchlist** (Planning, Watching, Completed, etc.)
-- **Follow daily schedules** for new episodes
-
-<h2 align="center">📱 App Preview</h2>
-
-<p align="center">
-  <img src="./src/images/home-page.png" width="220"/>
-  <img src="./src/images/details-page.png" width="220"/>
-  <img src="./src/images/stream-page.png" width="220"/>
-</p>
-<p align="center">
-  <img src="./src/images/schedule-page.png" width="220"/>
-</p>
-
-## How it works
-
-### Frontend
-
-- Uses React Native and Expo for a truly native mobile experience
-- Navigation is handled by React Navigation (Bottom Tabs & Native Stack)
-- Client-side features are built in React with custom components
-- Data fetching leverages direct GraphQL and REST API calls
-
-### Data sources
-
-- Anime data and schedules are fetched from AniList via GraphQL
-- Additional metadata and images are pulled from TMDB (REST API)
-- Video streams are dynamically scraped from top-tier servers (VidPlay, HD-1, VidCloud) in real-time
-- User data, watch progress, and watchlists are synced using Firebase (Firestore & Authentication)
-
-### Tracking and user features
-
-- Users can manage their watch history and organize anime into various lists (Watching, Completed, Dropped, etc.)
-- The app tracks viewing progress accurately, allowing users to resume episodes right where they left off
-- Cloud sync ensures your data is available seamlessly across your devices
-
-## Project structure
-
-- `package.json` — project dependencies and scripts
-- `App.js` — root entry point and navigation setup
-- `src/screens` — main application screens (Home, Player, Browse, Details, etc.)
-- `src/components` — reusable UI components
-- `src/api` — API helper utilities and scrapers (AniList, TMDB, extractors)
-- `src/context` — global state and authentication providers
-- `src/data` — constants and local mock data
-
-## Technologies used
-
-- React Native & Expo
-- React Navigation
-- `expo-av` and `react-native-webview` for video playback
-- AniList (GraphQL) & TMDB (REST API)
-- Firebase (Firestore & Authentication)
-- React Native Reanimated & LayoutAnimation for 60fps gestures
-- Vanilla StyleSheet, `expo-linear-gradient`, and `expo-blur`
-
-## Usage
-
-### Install dependencies
-
-```bash
-npm install
-```
-
-### Run development server
-
-```bash
-npx expo start
-```
-
-### Build APK (Android)
-
-```bash
-# Install EAS CLI
-npm install -g eas-cli
-
-# Build locally with Android Studio
-npx expo run:android
-
-# OR build in the cloud
-eas build --platform android --profile preview
-```
-
-## Main routes / Screens
-
-- `Splash` — Animated intro and loading
-- `Home` — Landing screen with featured content
-- `Browse` — Search and advanced filtering
-- `Details` — Comprehensive anime information
-- `Player` — Advanced video player and episode list
-- `Schedule` — Daily airing schedule
-- `MyList` — User watchlists
-- `You` — User profile and settings
-
-## Notes
-
-- The app uses custom web scrapers to dynamically fetch streaming links.
-- Firebase must be configured for cloud sync features to work correctly.
-- Ensure you have the TMDB API key set in `src/data/constants.js`.
+Kaizoku (`v1.5.1`) is a cross-platform anime streaming application for **Android**, **Windows (64-bit `x64` & 32-bit `x86`)**, **Linux (`x64`)**, and **Web**. It combines AniList & TMDB metadata, adaptive multi-server HLS streaming, synced watchlists & watch history, and live AniList community discussions inside a Liquid Glass UI.
 
 ---
 
-Built for a fast, polished anime streaming experience powered by React Native and Expo.
+## Supported Devices & Platforms
+
+| Platform | Architecture | Packages / Formats | Notes |
+| --- | --- | --- | --- |
+| **Android** | Universal / ARM | `.apk` / `.aab` | React Native + Expo app with PiP, gestures & native player |
+| **Windows (64-bit)** | `win32-x64` | `Kaizoku-Setup-1.5.1.exe`, `.zip`, portable folder | Electron 45 runtime + native GUI Setup/Uninstall EXE |
+| **Windows (32-bit)** | `win32-ia32` (`x86`) | `Kaizoku-Setup-1.5.1-x86.exe`, `.zip`, portable folder | Electron 43 (`win32-ia32`) runtime + 32-bit Setup/Uninstall EXE |
+| **Linux** | `linux-x64` (`amd64`) | `kaizoku_1.5.1_amd64.deb`, `Kaizoku-1.5.1-linux-x64.run`, `.tar.gz` | Debian/Ubuntu `.deb`, universal distro `.run`, or portable archive |
+| **Web** | Browser | Static bundle (`web/dist/`) | React + Vite web interface with AniList sync |
+
+---
+
+## Core Functionality
+
+- **Home, Trending, Discover & Schedules**: Featured carousels, spotlight hero cards with embedded trailers (and automatic fallback posters when restricted), advanced catalog filters, and weekly airing schedules.
+- **Desktop Native HLS Video Player** (`desktop/`):
+  - Embedded `hls.js` playback over a hardened loopback HTTP proxy (`127.0.0.1`) with SSRF protection, Range streaming, and manifest URL rewriting.
+  - Multi-server switching (`Kaizoku 1`, `Kaizoku 2`, `Kaizoku 3`, `Hard Sub`), `Sub`/`Dub` audio switching, quality selection, playback speeds (`0.25x`–`2x`), audio boost, interactive scrubber tooltip, and scroll-wheel volume control.
+  - Subtitle track selection with live font size, opacity, and blur styling, plus automatic/manual Skip Intro & Outro markers.
+  - Theater mode (`T`), fullscreen (`F` / `F11` / double-click), and keyboard shortcuts (`Space`/`K`, `J`/`L`/Arrows, `M`, `C`, `Shift+N`/`P`).
+- **Live Community Discussions (`/community`)**:
+  - Real-time anime discussions powered by the **AniList Forum GraphQL API** (`Latest`, `Hot`, `Top`, live category filtering, and search).
+  - Read threads and nested replies, upvote posts & comments, publish new discussions, and post/delete replies with a connected AniList account.
+- **Cloud & Account Sync**:
+  - Bidirectional **AniList** OAuth/token sync (Watchlist statuses, episode progress, scores, favorites).
+  - **Firebase** authentication & Firestore history/watchlist/settings sync, plus **The Anime Community** comments integration on watch pages.
+- **Appearance & Ergonomics**:
+  - Switchable **Black (AMOLED)**, **Dark**, **Light**, **System**, and **Full Glass** themes, **Top Bar / Side Rail** navigation (`Shift+M`), and desktop-tailored layout (no mobile tab bar or mobile-only toggles on desktop).
+
+<h2 align="center">Mobile App Preview</h2>
+
+<p align="center">
+  <img src="./src/images/home-page.png" width="220" alt="Home Screen" />
+  <img src="./src/images/details-page.png" width="220" alt="Details Screen" />
+  <img src="./src/images/stream-page.png" width="220" alt="Watch Screen" />
+</p>
+<p align="center">
+  <img src="./src/images/schedule-page.png" width="220" alt="Schedule Screen" />
+</p>
+
+---
+
+## Project Structure
+
+- `App.js` & `src/` — React Native / Expo mobile application (`src/screens`, `src/components`, `src/api`, `src/context`, `src/theme`)
+- `web/` — React 19 + TypeScript + Tailwind CSS v4 + Vite UI shared by Web and Desktop (`web/src/pages`, `web/src/components`, `web/src/api`, `web/src/context`)
+- `desktop/` — Electron desktop host, bridge RPC server, local proxy server, desktop player overlay, and Windows/Linux installer builders (`desktop/src`, `desktop/build.mjs`, `desktop/package.mjs`, `desktop/installer.mjs`, `desktop/tests`)
+- `tests/` — Shared API and logic unit tests (`node --test`)
+- `Build.md` — Detailed terminal build cheat sheet
+
+---
+
+## How to Build from Terminal
+
+### 1. Install Dependencies
+
+```powershell
+# Root (Mobile & shared modules)
+npm install
+
+# Web frontend
+npm --prefix web install
+
+# Desktop host & packagers
+npm --prefix desktop install
+```
+
+### 2. Web Frontend (`web/dist/`)
+
+```powershell
+npm --prefix web run dev     # local dev server
+npm --prefix web run build   # production bundle -> web/dist/
+```
+
+### 3. Desktop App & Installers (`desktop/release/`)
+
+First build the desktop bundle (auto-rebuilds `web/` if `--rebuild-web` is passed):
+
+```powershell
+node desktop/build.mjs --rebuild-web
+node desktop/start.mjs       # launch desktop app locally
+```
+
+Then package bundles & native installers into `desktop/release/`:
+
+```powershell
+# Both Windows (x64) and Linux (x64):
+node desktop/package.mjs
+
+# Windows 64-bit (x64) only -> Kaizoku-Setup-1.5.1.exe + zip:
+node desktop/package.mjs win32
+
+# Windows 32-bit (x86 / ia32) only -> Kaizoku-Setup-1.5.1-x86.exe + zip:
+node desktop/package.mjs win32 --arch=ia32
+
+# Windows Both (x64 + 32-bit x86):
+node desktop/package.mjs win32 --arch=x64,ia32
+
+# Linux (x64) only -> .deb + .run + .tar.gz:
+node desktop/package.mjs linux
+```
+
+> **Note:** Building `Kaizoku-Setup-*.exe` requires Windows `.NET Framework 4.x` (`csc.exe`, pre-installed on Windows). Creating `.deb` and `.run` Linux installers runs natively in Node.js on both Windows and Linux. See [Build.md](./Build.md) for all flags and standalone installer scripts.
+
+### 4. Mobile App (Android / Expo)
+
+```bash
+npx expo start
+# Local Android build:
+npx expo run:android
+# Cloud EAS APK/AAB build:
+npm run build:android
+```
+
+---
+
+## Verification & Tests
+
+```powershell
+node node_modules/typescript/bin/tsc -p tsconfig.json --noEmit
+node web/node_modules/typescript/bin/tsc -p web/tsconfig.json --noEmit
+node node_modules/typescript/bin/tsc -p desktop/tsconfig.json --noEmit
+node --test tests/*.test.mjs
+node --test desktop/tests/*.test.mjs
+node desktop/start.mjs --smoke-test --verify-ui
+```
+
+---
+
+## Notes
+
+- Configure Firebase (`EXPO_PUBLIC_FIREBASE_*`), AniList/TMDB (`EXPO_PUBLIC_TMDB_API_KEY`, `VITE_TMDB_API_KEY`), and optional Turso (`EXPO_PUBLIC_TURSO_*`, `VITE_TURSO_*`) environment variables in `.env` and `web/.env`.
+- Community write actions (publishing threads, replying, voting) use your connected AniList account; browsing live discussions works immediately without signing in.

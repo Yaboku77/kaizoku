@@ -204,7 +204,7 @@ function AppShell() {
       <Toaster
         position="top-center"
         toastOptions={{
-          className: 'tv-glass !rounded-[var(--tv-radius-card)] !text-foreground',
+          className: '!bg-background !rounded-[var(--tv-radius-card)] !text-foreground !border-border',
         }}
       />
     </div>

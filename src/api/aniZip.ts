@@ -1,3 +1,5 @@
+import { tursoCache } from './tursoClient';
+
 export interface AniZipEpisode {
   id: string;
   episodeNumber: number;
@@ -21,16 +23,21 @@ export interface AniZipMapping {
   episodeCount: number;
 }
 
-const aniZipCache = new Map<number, AniZipMapping | null>();
+const ANIZIP_FRESH_MS = 12 * 60 * 60 * 1000;
+const ANIZIP_STALE_MAX_MS = 30 * 24 * 60 * 60 * 1000;
 
-export async function fetchAniZipMapping(anilistId: number): Promise<AniZipMapping | null> {
-  if (aniZipCache.has(anilistId)) {
-    return aniZipCache.get(anilistId) ?? null;
-  }
+const aniZipCache = new Map<number, AniZipMapping | null>();
+const aniZipInflight = new Map<number, Promise<AniZipMapping | null>>();
+const aniZipBgRefresh = new Set<number>();
+
+async function fetchAniZipFromNetwork(anilistId: number): Promise<AniZipMapping | null> {
+  const controller = new AbortController();
+  const tid = setTimeout(() => controller.abort(), 6500);
   try {
-    const res = await fetch(`https://api.ani.zip/mappings?anilist_id=${anilistId}`);
+    const res = await fetch(`https://api.ani.zip/mappings?anilist_id=${anilistId}`, {
+      signal: controller.signal,
+    });
     if (!res.ok) {
-      aniZipCache.set(anilistId, null);
       return null;
     }
     const json = await res.json();
@@ -78,9 +85,65 @@ export async function fetchAniZipMapping(anilistId: number): Promise<AniZipMappi
       episodeCount: json?.episodeCount || episodes.length,
     };
     aniZipCache.set(anilistId, result);
+    const ttl = result.episodeCount > 0 ? ANIZIP_FRESH_MS : 2 * 60 * 60 * 1000;
+    void tursoCache.upsertAniZipMapping(anilistId, result, ttl);
     return result;
-  } catch {
-    aniZipCache.set(anilistId, null);
-    return null;
+  } finally {
+    clearTimeout(tid);
   }
+}
+
+export async function fetchAniZipMapping(anilistId: number): Promise<AniZipMapping | null> {
+  if (!anilistId) return null;
+  if (aniZipCache.has(anilistId)) {
+    return aniZipCache.get(anilistId) ?? null;
+  }
+  const existing = aniZipInflight.get(anilistId);
+  if (existing) return existing;
+
+  const task = (async (): Promise<AniZipMapping | null> => {
+    try {
+      const dbHit = await tursoCache.getAniZipMapping<AniZipMapping>(
+        anilistId,
+        ANIZIP_STALE_MAX_MS
+      );
+      if (dbHit) {
+        aniZipCache.set(anilistId, dbHit.value);
+        if (dbHit.isStale && !aniZipBgRefresh.has(anilistId)) {
+          aniZipBgRefresh.add(anilistId);
+          void fetchAniZipFromNetwork(anilistId)
+            .catch(() => null)
+            .finally(() => {
+              aniZipBgRefresh.delete(anilistId);
+            });
+        }
+        return dbHit.value;
+      }
+
+      const fresh = await fetchAniZipFromNetwork(anilistId);
+      if (!fresh) {
+        const emergency = await tursoCache.getAniZipMapping<AniZipMapping>(
+          anilistId,
+          Number.MAX_SAFE_INTEGER
+        );
+        if (emergency) {
+          aniZipCache.set(anilistId, emergency.value);
+          return emergency.value;
+        }
+        aniZipCache.set(anilistId, null);
+      }
+      return fresh;
+    } catch {
+      const emergency = await tursoCache.getAniZipMapping<AniZipMapping>(
+        anilistId,
+        Number.MAX_SAFE_INTEGER
+      );
+      return emergency?.value ?? null;
+    } finally {
+      aniZipInflight.delete(anilistId);
+    }
+  })();
+
+  aniZipInflight.set(anilistId, task);
+  return task;
 }

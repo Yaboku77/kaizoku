@@ -10,7 +10,6 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
-import { WebView } from 'react-native-webview';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
@@ -23,6 +22,7 @@ import {
 import { fetchTmdbLogo } from '../api/tmdb';
 import { AddToListButton } from '../components/AddToListMenu';
 import { KaizokuPanel } from '../components/kaizokuGlass';
+import { YouTubeEmbedView } from '../components/YouTubeEmbedView';
 import { SkeletonBox } from '../components/SectionSkeleton';
 import { SiteFooter, useChrome } from '../components/SiteChrome';
 import { useApp } from '../context/AppContext';
@@ -195,16 +195,16 @@ export function DiscoverScreen() {
                   >
                     {isActive && ytId ? (
                       <View style={StyleSheet.absoluteFillObject}>
-                        <WebView
-                          key={`yt-${ytId}-${mutedPreview ? 'm' : 'u'}`}
-                          source={{
-                            uri: `https://www.youtube.com/embed/${ytId}?autoplay=1&mute=${mutedPreview ? 1 : 0
-                              }&controls=0&loop=1&playlist=${ytId}&modestbranding=1`,
-                          }}
-                          style={{ flex: 1, backgroundColor: '#000' }}
-                          allowsInlineMediaPlayback
-                          mediaPlaybackRequiresUserAction={false}
-                          javaScriptEnabled
+                        <YouTubeEmbedView
+                          videoId={ytId}
+                          title={title}
+                          autoplay
+                          muted={mutedPreview}
+                          controls={false}
+                          loop
+                          modestBranding
+                          fallbackMode="poster"
+                          fallbackPosterUrl={bg}
                           pointerEvents="none"
                         />
                         <TouchableOpacity

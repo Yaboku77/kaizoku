@@ -7,6 +7,8 @@ import CryptoJS from 'crypto-js';
 import { NativeModules, Platform } from 'react-native';
 import type { VideoServer, VideoSource, VideoTrack, WatchData } from './scrapers/watch.scraper';
 import type { QualitySource, SkipTime, SubtitleTrack } from './extractors';
+import { mergeEpisodes, trackFlags, type EpisodeQuery, type EpisodeTrack } from './episodeAvailability';
+import { tursoCache } from './tursoClient';
 
 const DEFAULT_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -21,6 +23,7 @@ const NETANIME_PROXY_BASE = 'https://proxy.netanime.tv/p';
 const ID_TTL_MS = 24 * 60 * 60 * 1000;
 const STREAM_TTL_MS = 10 * 60 * 1000;
 const AVAIL_TTL_MS = 10 * 60 * 1000;
+const MISSING_TTL_MS = 90 * 1000;
 
 // ── Bounded LRU/TTL Cache & In-Flight Request Deduplicator ───────────────────
 
@@ -78,9 +81,11 @@ class InflightDedup {
 }
 
 const idCache = new TtlCache<{ anilistId: number | null; malId: number | null }>(1500);
-const availCache = new TtlCache<{ available: boolean; tracks: string[]; status: number }>(1000);
-const netanimeEpisodesCache = new TtlCache<NetAnimeEpisodesInfo>(600);
+const availCache = new TtlCache<StrmcxInfo>(1000);
+const netanimeEpisodesCache = new TtlCache<NetAnimeEpisodesInfo>(100);
+const skipCache = new TtlCache<{ intro: SkipTime | null; outro: SkipTime | null }>(250);
 const streamCache = new TtlCache<RawResolutionResult>(600);
+const confirmedMegaplay = new TtlCache<MegaplayExtraction>(32);
 const dedup = new InflightDedup();
 
 // ── Hermes-Safe Fetch & Promise Racing Helpers ───────────────────────────────
@@ -209,6 +214,13 @@ export async function resolveIdPair({
 
   const dedupKey = ani ? `id:ani:${ani}` : `id:mal:${mal}`;
   return dedup.run(dedupKey, async () => {
+    const dbPair = await tursoCache.resolveIdPair({ anilistId: ani, malId: mal });
+    if (dbPair?.anilistId && dbPair?.malId) {
+      idCache.set(`ani:${dbPair.anilistId}`, dbPair, ID_TTL_MS);
+      idCache.set(`mal:${dbPair.malId}`, dbPair, ID_TTL_MS);
+      return dbPair;
+    }
+
     try {
       const query = ani
         ? `query ($id: Int) { Media(id: $id, type: ANIME) { id idMal } }`
@@ -229,6 +241,9 @@ export async function resolveIdPair({
           const pair = { anilistId: m.id || ani || null, malId: m.idMal || mal || null };
           if (pair.anilistId) idCache.set(`ani:${pair.anilistId}`, pair, ID_TTL_MS);
           if (pair.malId) idCache.set(`mal:${pair.malId}`, pair, ID_TTL_MS);
+          if (pair.anilistId && pair.malId) {
+            void tursoCache.saveIdPair({ anilistId: pair.anilistId, malId: pair.malId });
+          }
           return pair;
         }
       }
@@ -247,6 +262,9 @@ export async function resolveIdPair({
         };
         if (pair.anilistId) idCache.set(`ani:${pair.anilistId}`, pair, ID_TTL_MS);
         if (pair.malId) idCache.set(`mal:${pair.malId}`, pair, ID_TTL_MS);
+        if (pair.anilistId && pair.malId) {
+          void tursoCache.saveIdPair({ anilistId: pair.anilistId, malId: pair.malId });
+        }
         return pair;
       }
     } catch {
@@ -307,7 +325,7 @@ function normalizeSkipWindow(win: any): SkipTime | null {
   if (!win || typeof win !== 'object') return null;
   const start = Number(win.start);
   const end = Number(win.end);
-  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null;
+  if (!Number.isFinite(start) || start < 0 || !Number.isFinite(end) || end <= start) return null;
   return { start, end };
 }
 
@@ -562,15 +580,8 @@ function buildStrmcxEmbedUrls({
   if (!catalog || !id) return {};
 
   const map: Record<string, string> = {};
-  const list = tracks.length ? tracks : ['sub', 'hsub', 'dub'];
-  for (const track of list) {
+  for (const track of tracks) {
     map[track] = `${STRMCX_EMBED_BASE}/${catalog}/${encodeURIComponent(id)}/${encodeURIComponent(ep)}/${encodeURIComponent(track)}`;
-  }
-  if (!map.sub && (map.ssub || map.hsub)) {
-    map.sub = `${STRMCX_EMBED_BASE}/${catalog}/${encodeURIComponent(id)}/${encodeURIComponent(ep)}/sub`;
-  }
-  if (!map.hsub && (!tracks.length || tracks.includes('hsub') || tracks.includes('sub') || tracks.includes('ssub'))) {
-    map.hsub = `${STRMCX_EMBED_BASE}/${catalog}/${encodeURIComponent(id)}/${encodeURIComponent(ep)}/hsub`;
   }
   return map;
 }
@@ -594,11 +605,7 @@ function getCachedStrmcxAvailability({
   if (!key) return undefined;
   const cached = availCache.get(key);
   if (!cached) return undefined;
-  return {
-    ...cached,
-    embedUrls: buildStrmcxEmbedUrls({ anilistId, malId, ep, tracks: cached.tracks }),
-    cached: true,
-  };
+  return { ...cached, cached: true };
 }
 
 async function checkStrmcxAvailability({
@@ -629,52 +636,50 @@ async function checkStrmcxAvailability({
     };
 
     try {
+      let embedAniId = anilistId;
       let res = await queryAvailability(
         anilistId
           ? `anilist_id=${encodeURIComponent(anilistId)}&episode_number=${encodeURIComponent(ep)}`
           : `mal_id=${encodeURIComponent(malId!)}&episode_number=${encodeURIComponent(ep)}`
       );
       if (res.status === 404 && anilistId && malId) {
+        embedAniId = null;
         res = await queryAvailability(
           `mal_id=${encodeURIComponent(malId)}&episode_number=${encodeURIComponent(ep)}`
         );
       }
       if (res.status === 404) {
-        const empty = { available: false, tracks: [], status: 404 };
-        availCache.set(cacheKey, empty, AVAIL_TTL_MS);
-        return {
-          ...empty,
-          embedUrls: buildStrmcxEmbedUrls({ anilistId, malId, ep }),
-          cached: false,
-        };
+        const empty = { available: false, tracks: [], status: 404, embedUrls: {} };
+        availCache.set(cacheKey, empty, MISSING_TTL_MS);
+        return { ...empty, cached: false };
       }
       if (!res.ok) {
         return {
           available: false,
           tracks: [],
           status: res.status,
-          embedUrls: buildStrmcxEmbedUrls({ anilistId, malId, ep }),
+          embedUrls: {},
           cached: false,
         };
       }
       const json = await res.json();
-      const tracks: string[] = Array.isArray(json?.tracks) ? json.tracks : [];
+      const tracks: string[] = json?.available === true && Array.isArray(json.tracks)
+        ? json.tracks.filter((t: unknown) => typeof t === 'string' && ['ssub', 'hsub', 'sub', 'dub'].includes(t))
+        : [];
       const result = {
         available: Boolean(json?.available && tracks.length > 0),
         tracks,
         status: 200,
+        embedUrls: json?.available && tracks.length
+          ? buildStrmcxEmbedUrls({ anilistId: embedAniId, malId, ep, tracks }) : {},
       };
-      availCache.set(cacheKey, result, AVAIL_TTL_MS);
-      return {
-        ...result,
-        embedUrls: buildStrmcxEmbedUrls({ anilistId, malId, ep, tracks }),
-        cached: false,
-      };
+      availCache.set(cacheKey, result, result.available ? AVAIL_TTL_MS : MISSING_TTL_MS);
+      return { ...result, cached: false };
     } catch {
       return {
         available: false,
         tracks: [],
-        embedUrls: buildStrmcxEmbedUrls({ anilistId, malId, ep }),
+        embedUrls: {},
         cached: false,
       };
     }
@@ -691,6 +696,7 @@ interface NetAnimeEpisodeRow {
   hasSub?: boolean;
   hasDub?: boolean;
   selfHosted?: boolean;
+  selfHostedDub?: boolean;
 }
 
 interface NetAnimeEpisodesInfo {
@@ -749,12 +755,23 @@ function mapNetAnimeSubtitles(rawSubs: any): SubtitleTrack[] {
     .filter((t): t is SubtitleTrack => Boolean(t));
 }
 
-async function fetchNetAnimeSkip(
+export async function fetchNetAnimeSkip(
   malId?: number | null,
   ep = 1,
   timeoutMs = 1600
 ): Promise<{ intro: SkipTime | null; outro: SkipTime | null }> {
   if (!malId) return { intro: null, outro: null };
+  const key = 'skip:' + malId + ':' + ep;
+  const cached = skipCache.get(key);
+  if (cached) return cached;
+  return dedup.run(key, async () => {
+    const skip = await requestSkip(malId, ep, timeoutMs);
+    skipCache.set(key, skip, skip.intro || skip.outro ? AVAIL_TTL_MS : MISSING_TTL_MS);
+    return skip;
+  });
+}
+
+async function requestSkip(malId: number, ep: number, timeoutMs: number) {
   try {
     const res = await fetchWithTimeout(
       `${NETANIME_BASE}/api/skip?malId=${encodeURIComponent(malId)}&episode=${encodeURIComponent(ep)}`,
@@ -826,7 +843,8 @@ async function fetchNetAnimeEpisodes({
           isFiller: Boolean(e.isFiller),
           hasSub: typeof e.hasSub === 'boolean' ? e.hasSub : undefined,
           hasDub: typeof e.hasDub === 'boolean' ? e.hasDub : undefined,
-          selfHosted: Boolean(e.selfHosted),
+          selfHosted: e.selfHosted === true,
+          selfHostedDub: e.selfHostedDub === true,
         }));
       const info: NetAnimeEpisodesInfo = {
         gogoId: json?.gogoId ? String(json.gogoId) : null,
@@ -835,13 +853,65 @@ async function fetchNetAnimeEpisodes({
         dubEpisodeCount: Number(json?.dubEpisodeCount) || 0,
       };
       if (episodes.length > 0 || info.gogoId) {
-        netanimeEpisodesCache.set(cacheKey, info, AVAIL_TTL_MS);
+        netanimeEpisodesCache.set(cacheKey, info, MISSING_TTL_MS);
       }
       return info;
     } catch {
       return null;
     }
   });
+}
+
+export async function checkEpisodeTracks(anilistId: number, ep: number, malId?: number | null) {
+  if (!Number.isSafeInteger(anilistId) || anilistId <= 0 || !Number.isSafeInteger(ep) || ep <= 0) {
+    return trackFlags(ep, []);
+  }
+  const result = await checkStrmcxAvailability({ anilistId, malId, ep, timeoutMs: 2400 });
+  const flags = trackFlags(ep, result.available ? result.tracks : []);
+  const row = netanimeEpisodesCache.get(`na:ep:${anilistId}`)?.episodes.find(r => r.number === ep);
+  if (row?.hasSub || row?.selfHosted) flags.sub = true;
+  if (row?.hasDub || row?.selfHostedDub) flags.dub = true;
+  return flags;
+}
+
+// Reuse the same index and per-episode requests as playback. A long-running
+// show costs one index request and at most two track checks on a normal load.
+export async function getEpisodeCatalog(query: EpisodeQuery): Promise<EpisodeTrack[]> {
+  const { anilistId, malId, limit } = query;
+  if (!Number.isSafeInteger(anilistId) || anilistId < 1 || limit === 0) return [];
+  const requested = Math.min(query.requested || 1, limit ?? Infinity);
+  const targets = new Set([requested]);
+  if (limit && !query.finished) targets.add(limit);
+  const check = (ep: number) => checkEpisodeTracks(anilistId, ep, malId);
+  const [index, checks] = await Promise.all([
+    fetchNetAnimeEpisodes({ anilistId, malId, ep: requested }),
+    Promise.all(Array.from(targets, check)),
+  ]);
+  const rows = index?.episodes || [];
+  const merge = () => mergeEpisodes(query, rows, index?.dubEpisodeCount || 0, checks);
+  const indexed = mergeEpisodes(query, rows, index?.dubEpisodeCount || 0, []);
+  // If the series index is missing, keep adjacent episodes reachable without
+  // scanning an entire season. The next navigation reuses the positive cache.
+  if (!indexed.length) {
+    const adjacent = [requested - 1, requested + 1].filter(n => n > 0 && n <= (limit ?? Infinity) && !targets.has(n));
+    checks.push(...await Promise.all(adjacent.map(check)));
+  }
+  // MegaPlay has no series index. Only resolve a single otherwise missing
+  // episode when opening it, and reuse its source in the player.
+  if (query.audio && !checks.some(row => row.number === requested && (row.sub || row.dub)) &&
+      !indexed.some(row => row.number === requested)) {
+    const type = query.audio;
+    const key = buildStreamCacheKey({ anilistId, malId, ep: requested, type });
+    const mp = confirmedMegaplay.get(key) || await dedup.run('confirm:' + key, () =>
+      extractMegaplayPage(`https://megaplay.buzz/stream/ani/${anilistId}/${requested}/${type}`, type, 1800)
+        .catch(() => null)
+    );
+    if (mp) {
+      confirmedMegaplay.set(key, mp, MISSING_TTL_MS);
+      checks.push(trackFlags(requested, [mp.type.toLowerCase()]));
+    }
+  }
+  return merge();
 }
 
 async function fetchNetAnimeSelfHosted({
@@ -1132,7 +1202,8 @@ async function resolveCore({
     type,
   }).catch(() => null);
 
-  const megaplayPromise = resolveMegaplayStream({
+  const confirmed = confirmedMegaplay.get(buildStreamCacheKey({ anilistId: ani, malId: mal, ep, type }));
+  const megaplayPromise = confirmed ? Promise.resolve(confirmed) : resolveMegaplayStream({
     anilistId: ani,
     malId: mal,
     ep,
@@ -1171,7 +1242,7 @@ async function resolveCore({
 
   let strmcx = getCachedStrmcxAvailability({ anilistId: ani, malId: mal, ep });
   if (!strmcx) {
-    if (!megaplay && !netanime) {
+    if ((!megaplay && !netanime) || /kaizoku 2|hard sub|strm\.cx/i.test(preferredProvider || '')) {
       strmcx = await strmcxPromise;
     } else {
       const settled = await settleWithin(strmcxPromise, 120);
@@ -1179,7 +1250,7 @@ async function resolveCore({
         available: null,
         pending: true,
         tracks: [],
-        embedUrls: buildStrmcxEmbedUrls({ anilistId: ani, malId: mal, ep }),
+        embedUrls: {},
       };
     }
   }
@@ -1225,18 +1296,13 @@ function formatWatchResult(
   const proxiedM3u8 =
     directM3u8 && proxyOrigin ? buildLocalProxyUrl(proxyOrigin, directM3u8, referer) : directM3u8;
 
-  const fallbackEmbed =
-    raw.requestedType === 'dub'
-      ? strmcxInfo?.embedUrls?.dub ||
-        strmcxInfo?.embedUrls?.sub ||
-        strmcxInfo?.embedUrls?.ssub ||
-        mp?.embedUrl ||
-        null
-      : strmcxInfo?.embedUrls?.sub ||
-        strmcxInfo?.embedUrls?.ssub ||
-        mp?.embedUrl ||
-        null;
-  const hardSubEmbed = strmcxInfo?.embedUrls?.hsub || null;
+  const urls = strmcxInfo.available ? strmcxInfo.embedUrls : {};
+  const strmUrl = (raw.requestedType === 'dub' && urls.dub) || urls.ssub || urls.sub;
+  const hardSubUrl = urls.hsub;
+  const timings = {
+    intro: mp?.intro || raw.netanime?.intro || undefined,
+    outro: mp?.outro || raw.netanime?.outro || undefined,
+  };
 
   const servers: VideoServer[] = [];
   const sources: VideoSource[] = [];
@@ -1270,7 +1336,7 @@ function formatWatchResult(
     });
   }
 
-  if (fallbackEmbed) {
+  if (strmUrl) {
     const embedTrackType =
       raw.requestedType === 'dub' && strmcxInfo?.embedUrls?.dub ? 'dub' : 'sub';
     servers.push({
@@ -1281,7 +1347,8 @@ function formatWatchResult(
     sources.push({
       server: 'Kaizoku 2',
       type: embedTrackType,
-      url: fallbackEmbed,
+      url: strmUrl,
+      ...timings,
       m3u8: null,
       referer: 'https://strm.cx/',
       proxyUrl: null,
@@ -1332,7 +1399,13 @@ function formatWatchResult(
     });
   }
 
-  if (hardSubEmbed && raw.requestedType === 'sub') {
+  // Supplement provider-rendered captions with usable same-episode sidecars.
+  const softSub = sources.find(s => s.server === 'Kaizoku 2' && s.type === 'sub');
+  if (softSub) {
+    softSub.tracks = sources.find(s => s.type === 'sub' && s.tracks?.length)?.tracks || [];
+  }
+
+  if (hardSubUrl && (raw.requestedType === 'sub' || !sources.length)) {
     servers.push({
       id: 'kaizoku-2-hsub',
       name: 'Hard Sub',
@@ -1341,7 +1414,8 @@ function formatWatchResult(
     sources.push({
       server: 'Hard Sub',
       type: 'sub',
-      url: hardSubEmbed,
+      url: hardSubUrl,
+      ...timings,
       m3u8: null,
       referer: 'https://strm.cx/',
       proxyUrl: null,
@@ -1351,7 +1425,7 @@ function formatWatchResult(
 
   const strmTracks = strmcxInfo?.tracks || [];
   return {
-    ok: Boolean(directM3u8 || fallbackEmbed || hardSubEmbed || naUrl),
+    ok: sources.length > 0,
     cached,
     timingMs,
     episode: {
@@ -1359,12 +1433,12 @@ function formatWatchResult(
       title: `Episode ${raw.ep}`,
       dataMal: raw.malId ? String(raw.malId) : undefined,
       hasSub:
-        raw.megaplayType === 'sub' ||
+        Boolean(mp && raw.megaplayType === 'sub') ||
         na?.type === 'sub' ||
         Boolean(na?.hasSub) ||
         strmTracks.some((t) => t !== 'dub'),
       hasDub:
-        raw.megaplayType === 'dub' ||
+        Boolean(mp && raw.megaplayType === 'dub') ||
         na?.type === 'dub' ||
         Boolean(na?.hasDub) ||
         strmTracks.includes('dub'),
@@ -1415,7 +1489,7 @@ export async function getKaizokuWatchData({
   ep = 1,
   type = 'sub',
   fallbackToSub = true,
-  prefetchNext = true,
+  prefetchNext = false,
   proxyOrigin = '',
   bypassCache = false,
   preferredProvider,
@@ -1505,7 +1579,9 @@ export async function getKaizokuWatchData({
 
 export function clearKaizokuApiCaches(): void {
   streamCache.clear();
+  confirmedMegaplay.clear();
   availCache.clear();
+  skipCache.clear();
   netanimeEpisodesCache.clear();
   idCache.clear();
 }

@@ -1331,17 +1331,28 @@ export function WatchComments({
 
           {/* Signed-Out Prompt OR Authenticated Rich Composer */}
           {!activeAccount ? (
-            <button
-              type="button"
-              onClick={() =>
-                commentSource === 'community' ? onConnectCommunity?.('login') : onConnectAniList()
-              }
-              className="w-full text-left py-1 text-[0.875rem] font-medium text-foreground/85 hover:text-foreground transition-colors cursor-pointer"
-            >
-              {commentSource === 'community'
-                ? 'Log in to The Anime Community to comment'
-                : 'Log in to comment'}
-            </button>
+            <div className="flex flex-wrap items-center justify-between gap-2 py-1">
+              <button
+                type="button"
+                onClick={() =>
+                  commentSource === 'community' ? onConnectCommunity?.('login') : onConnectAniList()
+                }
+                className="text-left text-[0.875rem] font-medium text-foreground/85 hover:text-foreground transition-colors cursor-pointer"
+              >
+                {commentSource === 'community'
+                  ? 'Log in to The Anime Community to comment'
+                  : 'Connect AniList to comment'}
+              </button>
+              {commentSource === 'community' && anilistUser && (
+                <button
+                  type="button"
+                  onClick={() => onChangeCommentSource('anilist')}
+                  className="tv-control rounded-full bg-[#02a9ff]/15 px-3 py-1 text-xs font-semibold text-[#38bdf8] hover:bg-[#02a9ff]/25 cursor-pointer"
+                >
+                  Use AniList ({anilistUser.name})
+                </button>
+              )}
+            </div>
           ) : (
             <form onSubmit={onSubmitComment} className="space-y-2">
               {replyingTo && (

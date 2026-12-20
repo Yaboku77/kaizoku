@@ -22,6 +22,8 @@ import {
   useWindowDimensions,
 } from 'react-native';
 import { WebView } from 'react-native-webview';
+import Svg, { Path } from 'react-native-svg';
+import { kaizokuPath, kaizokuViewBox } from './kaizokuMark';
 import { BlurView } from 'expo-blur';
 import { LinearGradient } from 'expo-linear-gradient';
 import * as ScreenOrientation from 'expo-screen-orientation';
@@ -38,12 +40,15 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons, MaterialCommunityIcons } from '@expo/vector-icons';
 import {
   buildLocalProxyUrl,
+  fetchNetAnimeSkip,
   getKaizokuWatchData,
+  type KaizokuWatchResult,
   getLocalProxyOrigin,
   prefetchKaizokuEpisode,
 } from '../api/kaizokuApi';
-import { saveHistoryToCloud, updateProgressInCloud } from '../api/firestore';
-import type { VideoSource, WatchData } from '../api/scrapers/watch.scraper';
+import { resolveStrmcxSource, strmcxDiscoveryScript, strmcxSkipMarker } from './strmcxPlayer';
+import { saveHistoryToCloud } from '../api/firestore';
+import type { VideoSource } from '../api/scrapers/watch.scraper';
 import { useAuth } from '../context/AuthContext';
 import { usekaizokuBridge } from '../context/kaizokuBridgeContext';
 import { saveToHistory, updateProgress } from '../data/constants';
@@ -115,7 +120,6 @@ function normalizeServerAlias(name?: string | null): string {
   return (name || '').trim();
 }
 const PREFETCH_LEAD_SECONDS = 7 * 60;
-const PREFETCH_TTL_MS = 15 * 60 * 1000;
 const SPEED_OPTIONS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
 function formatClock(sec: number): string {
@@ -143,7 +147,7 @@ function getTitleForLang(anime: any, lang: string): string {
 }
 
 interface ResolvedStreamPayload {
-  watchData: WatchData;
+  watchData: KaizokuWatchResult;
   chosen: VideoSource & { failed?: boolean };
   server: string;
   resolvedType: 'sub' | 'dub';
@@ -548,8 +552,8 @@ export function YouTubePlayerOverlay() {
     playerAccent === '#ffffff' || playerAccent === '#f5f5f5' ? '#f5f5f5' : playerAccent;
 
   // Player stream state
-  const [streamData, setStreamData] = useState<WatchData | null>(null);
-  const [streamUrl, setStreamUrl] = useState<{ uri?: string; html?: string; baseUrl?: string } | null>(null);
+  const [streamData, setStreamData] = useState<KaizokuWatchResult | null>(null);
+  const [streamUrl, setStreamUrl] = useState<{ uri?: string; html?: string; baseUrl?: string; discovering?: ResolvedStreamPayload; autoplay?: boolean } | null>(null);
   const [streamWebViewKey, setStreamWebViewKey] = useState(0);
   const [streamError, setStreamError] = useState<string | null>(null);
   const [isStreamLoading, setIsStreamLoading] = useState(true);
@@ -631,7 +635,7 @@ export function YouTubePlayerOverlay() {
 
   // Never keep video loading veil stuck if an embed/player misses loadedmetadata
   useEffect(() => {
-    if (!streamUrl || !isVideoLoading) return;
+    if (!streamUrl?.html || !isVideoLoading) return;
     const t = setTimeout(() => setIsVideoLoading(false), 4500);
     return () => clearTimeout(t);
   }, [streamUrl, isVideoLoading]);
@@ -675,6 +679,10 @@ export function YouTubePlayerOverlay() {
   epNumRef.current = episodeNumber;
   const totalEpsRef = useRef(totalEpisodes);
   totalEpsRef.current = totalEpisodes;
+  const episodeNumbersRef = useRef(session.episodeNumbers);
+  episodeNumbersRef.current = session.episodeNumbers;
+  const hasPrevious = episodeNumber > 1 && (session.episodeNumbers?.includes(episodeNumber - 1) ?? true);
+  const hasNext = episodeNumber < totalEpisodes && (session.episodeNumbers?.includes(episodeNumber + 1) ?? true);
   const audioRef = useRef(audio);
   audioRef.current = audio;
   const currentServerRef = useRef(currentServer);
@@ -693,8 +701,6 @@ export function YouTubePlayerOverlay() {
   userUidRef.current = user?.uid || null;
 
   const chosenAllSourcesRef = useRef<Array<{ file: string; label?: string }>>([]);
-  const chosenTracksRef = useRef<Array<{ file?: string; url?: string; label?: string; kind?: string }>>([]);
-  const refererBaseRef = useRef('https://megaplay.buzz/');
   const localProxyOriginRef = useRef('');
   const streamRequestIdRef = useRef(0);
   const lastSkippedTargetRef = useRef(0);
@@ -706,23 +712,10 @@ export function YouTubePlayerOverlay() {
   const freshFallbackRetriedRef = useRef(false);
   const failoverInFlightRef = useRef(false);
   const failedServersRef = useRef<Set<string>>(new Set());
-  const streamDataRef = useRef<WatchData | null>(null);
+  const streamDataRef = useRef<KaizokuWatchResult | null>(null);
   streamDataRef.current = streamData;
 
-  const prefetchedRef = useRef<{
-    animeId: number;
-    epNum: number;
-    wantType: 'sub' | 'dub';
-    desiredServer: string;
-    preparedAt: number;
-    payload: ResolvedStreamPayload;
-  } | null>(null);
-  const prefetchInFlightRef = useRef<{
-    key: string;
-    promise: Promise<ResolvedStreamPayload | null>;
-  } | null>(null);
   const prefetchAttemptedKeyRef = useRef('');
-  const prefetchSeqRef = useRef(0);
 
   const controlsHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lockHintTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -735,12 +728,10 @@ export function YouTubePlayerOverlay() {
   const lastSeekSideRef = useRef<'left' | 'right' | null>(null);
 
   const invalidatePrefetch = useCallback(() => {
-    prefetchSeqRef.current += 1;
-    prefetchedRef.current = null;
-    prefetchInFlightRef.current = null;
     prefetchAttemptedKeyRef.current = '';
   }, []);
 
+  const connecting = isStreamLoading || Boolean(streamUrl?.discovering) || (isVideoLoading && !isPlaying);
   // Push live stream state back to kaizoku Web WatchPage
   const serversList = useMemo(() => {
     const map = new Map<string, string>();
@@ -775,7 +766,7 @@ export function YouTubePlayerOverlay() {
       audio,
       servers: serversList,
       currentServer,
-      isLoading: isStreamLoading,
+      isLoading: connecting,
       isPlaying,
       isMinimized,
       qualityHeight: mediaStats?.height || 0,
@@ -788,7 +779,7 @@ export function YouTubePlayerOverlay() {
     audio,
     serversList,
     currentServer,
-    isStreamLoading,
+    connecting,
     isPlaying,
     isMinimized,
     mediaStats?.height,
@@ -825,7 +816,7 @@ export function YouTubePlayerOverlay() {
 
   // Save playback progress locally + cloud + sync back to kaizoku WebView
   const saveCurrentProgress = useCallback(
-    (explicitTime?: number, explicitDur?: number) => {
+    (explicitTime?: number, explicitDur?: number, completed = false) => {
       const a = animeRef.current;
       if (!a || !animeIdRef.current) return;
       const t = explicitTime ?? progressRef.current.time ?? 0;
@@ -840,8 +831,10 @@ export function YouTubePlayerOverlay() {
         watchedSeconds: t,
         durationSeconds: d,
         audio: audioRef.current,
+        completed,
       });
 
+      if (settings.pauseHistory || (!completed && t <= 0)) return;
       saveToHistory({
         animeId: a.id,
         animeTitle: displayTitle,
@@ -870,11 +863,12 @@ export function YouTubePlayerOverlay() {
           totalEpisodes: totalEpsRef.current,
           progress: t,
           duration: d,
+          audio: audioRef.current,
+          episodeImage: epImg,
         }).catch(() => { });
-        updateProgressInCloud(userUidRef.current, a.id, ep - 1, t, d).catch(() => { });
       }
     },
-    [displayTitle, coverImage, session.episodeTitle, session.episodeImage, emitToWeb]
+    [displayTitle, coverImage, session.episodeTitle, session.episodeImage, settings.pauseHistory, emitToWeb]
   );
 
   // Smooth controls animation
@@ -1219,8 +1213,6 @@ export function YouTubePlayerOverlay() {
       initialSpeed = 1,
       initialTime = 0,
       initialSubtitles = true,
-      intro: { start: number; end: number } | null = null,
-      outro: { start: number; end: number } | null = null,
       initialAutoPlay = false,
       style: SubStyle = { fontSize: 4.5, bgOpacity: 0.3, blur: 0 },
       initialBoost = 100
@@ -1237,15 +1229,9 @@ export function YouTubePlayerOverlay() {
         );
         activeSub = engSub ? engSub.label || 'English' : subtitleTracks[0].label || 'Sub';
         selectedSubtitleRef.current = activeSub;
-        setTimeout(() => {
-          setAvailableSubtitles(subtitleTracks);
-          setSelectedSubtitleLabel(activeSub);
-        }, 0);
-      } else if (subtitleTracks.length > 0) {
-        setTimeout(() => setAvailableSubtitles(subtitleTracks), 0);
-      } else {
-        setTimeout(() => setAvailableSubtitles([]), 0);
+        setSelectedSubtitleLabel(activeSub);
       }
+      setAvailableSubtitles(subtitleTracks);
 
       const trackTags = subtitleTracks
         .map((t, i) => {
@@ -1287,7 +1273,9 @@ body.in-pip #vid::-webkit-media-text-track-container{transform:translateY(-6px);
 var vid=document.getElementById('vid');
 var hls=null,src=${JSON.stringify(src)},spd=${initialSpeed || 1},startTime=${initialTime || 0};
 var REFERER=${JSON.stringify(safeReferer)},ORIGIN=${JSON.stringify(safeOrigin)};
-var introData=${JSON.stringify(intro)}, outroData=${JSON.stringify(outro)}, autoPlay=${Boolean(initialAutoPlay)};
+var autoPlay=${Boolean(initialAutoPlay)};
+var manifestCaptions = [], captionsOn = ${Boolean(initialSubtitles)};
+var captionLabel = ${JSON.stringify(activeSub).replace(/</g, '\\u003c')};
 var audioCtx=null, gainNode=null, mediaSrc=null;
 
 function applyBoost(pct){
@@ -1324,10 +1312,7 @@ function rn(t,p){
 function emitTimeUpdate(){
   var d=vid.duration||0,t=vid.currentTime||0;
   var b=0; if(vid.buffered.length>0) b=vid.buffered.end(vid.buffered.length-1);
-  var showSkip=false, skipTarget=0, skipText="";
-  if(introData && t>=introData.start && t<=introData.end){ skipText="Skip Intro"; skipTarget=introData.end; showSkip=true; }
-  else if(outroData && t>=outroData.start && t<=outroData.end){ skipText="Skip Outro"; skipTarget=outroData.end; showSkip=true; }
-  rn('timeUpdate', {time:t, duration:d, buffered:b, showSkip:showSkip, skipTarget:skipTarget, skipText:skipText});
+  rn('timeUpdate', {time:t, duration:d, buffered:b});
 }
 
 vid.addEventListener('play',function(){ rn('playbackState', {playing:true}); if(audioCtx && audioCtx.state==='suspended') try{audioCtx.resume();}catch(e){} });
@@ -1409,6 +1394,20 @@ function loadSrc(url){
       });
     }
     hls=new Hls({enableWorker:false,maxBufferLength:30,startLevel:-1});
+    // HLS can carry WebVTT in alternate renditions instead of sidecar files.
+    if (!vid.querySelector('track')) {
+      hls.on(Hls.Events.SUBTITLE_TRACKS_UPDATED,function(){
+        manifestCaptions = hls.subtitleTracks.map(function(t,i){return t.name || t.lang || ('Subtitle '+(i+1));});
+        if (!manifestCaptions.length) return;
+        var index = manifestCaptions.indexOf(captionLabel);
+        if (index < 0) index = manifestCaptions.findIndex(function(s){return /^eng/i.test(s);});
+        if (index < 0) index = 0;
+        captionLabel = manifestCaptions[index];
+        hls.subtitleTrack = captionsOn ? index : -1;
+        hls.subtitleDisplay = captionsOn;
+        rn('manifestCaptions',{labels:manifestCaptions,active:captionLabel});
+      });
+    }
     var netErrCount = 0;
     hls.loadSource(url);
     hls.attachMedia(vid);
@@ -1470,7 +1469,18 @@ function onMsg(e){
     if(m.type==='setAudioBoost'){applyBoost(m.value);}
     if(m.type==='setPip'){document.body.classList.toggle('in-pip',!!m.value);window.dispatchEvent(new Event('resize'));if(m.value&&m.playing&&vid.paused){try{vid.play();}catch(_e){}}}
     if(m.type==='setSubtitleStyle'){var el=document.getElementById('subStyle');if(el)el.innerHTML='*{margin:0;padding:0;box-sizing:border-box;-webkit-tap-highlight-color:transparent;}html,body{width:100%;height:100%;background:#000;overflow:hidden;}#vid{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;background:#000;}#vid::-webkit-media-text-track-container{transform:translateY(-18px);}body.in-pip #vid::-webkit-media-text-track-container{transform:translateY(-6px);}::cue{font-family:sans-serif;font-weight:800;color:#ffffff;background:rgba(0,0,0,'+m.value.bgOpacity+');backdrop-filter:blur('+m.value.blur+'px);text-shadow:0 2px 8px rgba(0,0,0,0.95),0 0 24px rgba(0,0,0,0.8),-1px -1px 0 rgba(0,0,0,0.6),1px -1px 0 rgba(0,0,0,0.6),-1px 1px 0 rgba(0,0,0,0.6),1px 1px 0 rgba(0,0,0,0.6);letter-spacing:0.02em;line-height:1.5;} @media (orientation: landscape) { ::cue { font-size: calc('+m.value.fontSize+'vw * 0.55) !important; } } @media (orientation: portrait) { ::cue { font-size: '+m.value.fontSize+'vw !important; } }';}
-    if(m.type==='setSubtitle'){for(var i=0;i<vid.textTracks.length;i++){vid.textTracks[i].mode=(!m.value)?'hidden':(vid.textTracks[i].label===m.label?'showing':'hidden');}}
+    if(m.type==='setSubtitle'){
+      captionsOn=!!m.value;
+      captionLabel=m.label;
+      if(hls && manifestCaptions.length){
+        hls.subtitleTrack=captionsOn ? manifestCaptions.indexOf(captionLabel) : -1;
+        hls.subtitleDisplay=captionsOn;
+      } else {
+        for(var i=0;i<vid.textTracks.length;i++){
+          vid.textTracks[i].mode=captionsOn && vid.textTracks[i].label===captionLabel?'showing':'hidden';
+        }
+      }
+    }
   }catch(_){}
 }
 window.addEventListener('message',onMsg);document.addEventListener('message',onMsg);
@@ -1484,7 +1494,7 @@ loadSrc(src);
 
   // ── Native Kaizoku API Stream Pipeline (MegaPlay + strm.cx + LocalProxy) ─
   const pickSourceFromWatchData = (
-    watchData: WatchData,
+    watchData: KaizokuWatchResult,
     opts: { isFinal: boolean; desiredServer: string; wantType: 'sub' | 'dub' }
   ): { wait: boolean; chosen: (VideoSource & { failed?: boolean }) | null } => {
     const validSources = (watchData.sources || []).filter((s) => s.m3u8 || s.url);
@@ -1581,7 +1591,7 @@ loadSrc(src);
   };
 
   const buildResolvedPayload = (
-    watchData: WatchData,
+    watchData: KaizokuWatchResult,
     chosen: VideoSource & { failed?: boolean },
     userPrefType: 'sub' | 'dub'
   ): ResolvedStreamPayload | null => {
@@ -1621,7 +1631,7 @@ loadSrc(src);
   };
 
   const applyResolvedStream = useCallback(
-    (resolved: ResolvedStreamPayload, usedPrefetch = false) => {
+    (resolved: ResolvedStreamPayload, usedPrefetch = false, autoplay?: boolean) => {
       setStreamData(resolved.watchData);
       setStreamError(null);
       currentServerRef.current = resolved.server;
@@ -1632,34 +1642,31 @@ loadSrc(src);
         ? 0
         : rawInitialTime;
       const shouldAutoPlay =
-        autoPlayNextRef.current || isPlayingRef.current || settings.autoplay;
+        autoplay ?? (autoPlayNextRef.current || isPlayingRef.current || settings.autoplay);
       autoPlayNextRef.current = false;
 
       chosenAllSourcesRef.current = resolved.allSources || [];
-      chosenTracksRef.current = resolved.tracks || [];
-      refererBaseRef.current = resolved.refererBase || 'https://megaplay.buzz/';
 
+      setShowSkip(false);
+      setDuration(0);
+      durationRef.current = 0;
+      lastSkippedTargetRef.current = 0;
       setIntroData(resolved.intro);
       setOutroData(resolved.outro);
 
-      const nextStream = resolved.isEmbed
-        ? { uri: resolved.streamSrc }
-        : {
+      let nextStream: NonNullable<typeof streamUrl>;
+      if (resolved.isEmbed) {
+        nextStream = { uri: resolved.streamSrc, discovering: resolved, autoplay: shouldAutoPlay };
+      } else {
+        nextStream = {
           html: buildPlayerHTML(
-            resolved.streamSrc,
-            resolved.referer,
-            resolved.tracks,
-            playbackSpeedRef.current,
-            initialTime,
-            subtitlesEnabledRef.current,
-            resolved.intro,
-            resolved.outro,
-            shouldAutoPlay,
-            subStyleRef.current,
-            audioBoost
+            resolved.streamSrc, resolved.referer, resolved.tracks, playbackSpeedRef.current,
+            initialTime, subtitlesEnabledRef.current,
+            shouldAutoPlay, subStyleRef.current, audioBoost
           ),
           baseUrl: resolved.refererBase,
         };
+      }
 
       usedPrefetchRef.current = usedPrefetch;
       failoverInFlightRef.current = false;
@@ -1672,10 +1679,29 @@ loadSrc(src);
     [buildPlayerHTML, settings.autoplay, audioBoost]
   );
 
+  // Skip timings can arrive after the HLS manifest. Never restart playback
+  // for a late response, or replace a marker supplied by the current source.
+  const skipMalId = streamData?.ids?.malId || anime?.idMal;
+  useEffect(() => {
+    if (!streamUrl?.html || !skipMalId || (introData && outroData) ||
+        !['Kaizoku 2', 'Hard Sub'].includes(currentServer)) return;
+    let active = true;
+    void fetchNetAnimeSkip(skipMalId, episodeNumber).then(({ intro, outro }) => {
+      if (!active) return;
+      setIntroData(prev => prev || intro);
+      setOutroData(prev => prev || outro);
+    });
+    return () => { active = false; };
+  }, [streamUrl, currentServer, skipMalId, episodeNumber]);
+
   const maybePrefetchNextEpisode = useCallback((targetEpNum: number) => {
     const aid = animeIdRef.current;
     if (!aid || targetEpNum < 1 || targetEpNum > totalEpsRef.current) return;
+    if (episodeNumbersRef.current && !episodeNumbersRef.current.includes(targetEpNum)) return;
     const wantType = audioRef.current || 'sub';
+    const key = [aid, targetEpNum, wantType].join(':');
+    if (prefetchAttemptedKeyRef.current === key) return;
+    prefetchAttemptedKeyRef.current = key;
     prefetchKaizokuEpisode({
       anilistId: aid,
       malId: animeRef.current?.idMal || undefined,
@@ -1697,7 +1723,9 @@ loadSrc(src);
       setIsStreamLoading(true);
       isStreamLoadingRef.current = true;
       setIsVideoLoading(true);
+      streamUrlRef.current = null;
       setStreamUrl(null);
+      setStreamData(null);
       setStreamError(null);
       setQualityLevels([{ height: 'Auto', index: -1 }]);
       setCurrentQuality(-1);
@@ -1716,7 +1744,7 @@ loadSrc(src);
           ep: episodeNumber,
           type: wantType,
           fallbackToSub: true,
-          prefetchNext: true,
+          prefetchNext: false,
           proxyOrigin,
           bypassCache,
           preferredProvider: desiredServer,
@@ -1760,7 +1788,9 @@ loadSrc(src);
     progressRef.current = { time: 0, duration: 0 };
     setCurrentTime(0);
     setScrubTime(0);
+    prefetchAttemptedKeyRef.current = '';
     void fetchStream();
+    return () => { streamRequestIdRef.current++; };
   }, [isActive, animeId, episodeNumber, audio]);
 
   // Handle server switch requested from kaizoku WatchPage buttons
@@ -1860,6 +1890,14 @@ loadSrc(src);
   );
 
   useEffect(() => {
+    if (!isActive || !streamUrl?.discovering) return;
+    const timer = setTimeout(() => {
+      if (streamUrlRef.current === streamUrl) handleStreamFailover('Stream discovery timed out');
+    }, 10000);
+    return () => clearTimeout(timer);
+  }, [isActive, streamUrl, handleStreamFailover]);
+
+  useEffect(() => {
     if (!requestedServer) return;
     void handleServerSwitch(requestedServer.name);
   }, [requestedServer]);
@@ -1867,6 +1905,7 @@ loadSrc(src);
   const changeEpisode = useCallback(
     (nextEp: number, options?: { fromEnded?: boolean }) => {
       if (nextEp < 1 || nextEp > totalEpsRef.current || !animeRef.current) return;
+      if (episodeNumbersRef.current && !episodeNumbersRef.current.includes(nextEp)) return;
       if (!options?.fromEnded) {
         saveCurrentProgress();
       }
@@ -2290,7 +2329,7 @@ loadSrc(src);
       : 0;
 
   const showLogoLoader =
-    (isStreamLoading || (isVideoLoading && !isPlaying) || (isBuffering && !isPlaying && currentTime <= 0.5)) &&
+    (connecting || (isBuffering && !isPlaying && currentTime <= 0.5)) &&
     !streamError;
   const headerGutter = Math.max(12, Math.min(64, Math.round(winWidth * 0.035)));
 
@@ -2392,169 +2431,49 @@ loadSrc(src);
               <WebView
                 key={`player-wv-${streamWebViewKey}`}
                 ref={webviewRef}
-                source={streamUrl as any}
-                style={{ flex: 1, backgroundColor: '#000' }}
-                allowsFullscreenVideo
+                source={streamUrl.uri ? { uri: streamUrl.uri } : { html: streamUrl.html!, baseUrl: streamUrl.baseUrl }}
+                style={{ flex: 1, backgroundColor: '#000', opacity: streamUrl.discovering ? 0 : 1 }}
                 allowsInlineMediaPlayback
-                mediaPlaybackRequiresUserAction={false}
+                mediaPlaybackRequiresUserAction={Boolean(streamUrl.discovering)}
                 javaScriptEnabled
                 domStorageEnabled
                 originWhitelist={['*']}
                 mixedContentMode="always"
-                injectedJavaScriptForMainFrameOnly={false}
-                onHttpError={(e) => {
-                  const code = Number(e?.nativeEvent?.statusCode || 0);
-                  const errUrl = String(e?.nativeEvent?.url || '');
-                  const activeUri = streamUrlRef.current?.uri;
-                  if (!activeUri) return;
-                  const isStaticAsset = /\.(?:png|jpe?g|webp|gif|svg|ico|css|woff2?|ttf|map)(?:\?|$)/i.test(
-                    errUrl
-                  );
-                  let relatedHost = !errUrl;
-                  if (errUrl) {
-                    try {
-                      const errHost = new URL(errUrl).hostname;
-                      const activeHost = new URL(activeUri).hostname;
-                      relatedHost =
-                        errHost === activeHost ||
-                        errHost.endsWith(`.${activeHost}`) ||
-                        activeHost.endsWith(`.${errHost}`);
-                    } catch {
-                      relatedHost = errUrl === activeUri;
-                    }
-                  }
-                  const isGatewayOrCfError =
-                    code === 503 || code === 502 || code === 504 || (code >= 520 && code <= 530);
-                  if (!isStaticAsset && (isGatewayOrCfError || (relatedHost && code === 500))) {
-                    handleStreamFailover(`HTTP ${code}`);
+                onShouldStartLoadWithRequest={streamUrl.discovering
+                  ? request => request.url === streamUrl.uri
+                  : undefined}
+                onHttpError={e => {
+                  if (streamUrl === streamUrlRef.current && streamUrl.uri === e.nativeEvent.url) {
+                    handleStreamFailover('HTTP ' + e.nativeEvent.statusCode);
                   }
                 }}
                 onError={() => {
-                  if (streamUrlRef.current?.uri) {
-                    handleStreamFailover('Embed connection failed');
-                  }
+                  if (streamUrl === streamUrlRef.current) handleStreamFailover('Stream connection failed');
                 }}
-                onLoadEnd={() => {
-                  if (streamUrlRef.current?.uri) {
-                    webviewRef.current?.injectJavaScript(`
-                    (function() {
-                      try {
-                        if (window.__kaizokuInspectEmbed && window.__kaizokuInspectEmbed()) return true;
-                        if (window.ReactNativeWebView && !window.__kaizokuOkSent) {
-                          window.__kaizokuOkSent = true;
-                          window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'embed_ok' }));
-                        }
-                      } catch(_) {}
-                      return true;
-                    })();
-                  `);
-                  }
-                }}
-                injectedJavaScriptBeforeContentLoaded={`
-                (function() {
-                  if (window.__kaizokuInjected) return;
-                  window.__kaizokuInjected = true;
-                  var sendErr = function(reason) {
-                    if (window.ReactNativeWebView && !window.__kaizokuErrSent) {
-                      window.__kaizokuErrSent = true;
-                      try {
-                        document.documentElement.style.background = '#000';
-                        if (document.body) document.body.style.display = 'none';
-                      } catch(_e) {}
-                      window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'embed_http_error', reason: reason || '503 Cloudflare Error' }));
-                    }
-                  };
-                  window.__kaizokuInspectEmbed = function() {
-                    try {
-                      var title = (document.title || '').toLowerCase();
-                      var bodyText = (document.body ? document.body.innerText : '') || '';
-                      var trimmed = bodyText.trim();
-                      var lower = trimmed.toLowerCase();
-                      var hasMedia = !!document.querySelector('video, iframe');
-                      var combined = title + '\\n' + lower;
-                      var isCfOr503 =
-                        /\\berror\\s*50[234]\\b|\\b50[234]\\s+(service|bad|gateway)|service\\s+temporarily\\s+unavailable|attention required!\\s*\\|\\s*cloudflare|sorry,\\s*you\\s+have\\s+been\\s+blocked|cloudflare\\s+ray\\s+id/i.test(combined);
-                      var shortCfPage = !hasMedia && trimmed.length > 0 && trimmed.length < 1800 && (
-                        isCfOr503 ||
-                        /\\b(502|503|504|520|521|522|523|524|525|526)\\b/.test(title) ||
-                        (lower.indexOf('cloudflare') !== -1 && (lower.indexOf('error') !== -1 || lower.indexOf('503') !== -1 || lower.indexOf('unavailable') !== -1))
-                      );
-                      if (isCfOr503 || shortCfPage) {
-                        sendErr(title || '503 Cloudflare Error');
-                        return true;
-                      }
-                    } catch(_) {}
-                    return false;
-                  };
-                  document.addEventListener('DOMContentLoaded', function() {
-                    window.__kaizokuInspectEmbed();
-                  });
-                  setTimeout(function() {
-                    window.__kaizokuInspectEmbed();
-                  }, 180);
-                  var sendM3u8 = function(u) {
-                    if (typeof u === 'string' && u.indexOf('.m3u8') !== -1 && !window.__m3u8Sent && window.ReactNativeWebView) {
-                      window.__m3u8Sent = true;
-                      window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'm3u8_found', url: u }));
-                    }
-                  };
-                  var originalFetch = window.fetch;
-                  window.fetch = function() {
-                    var url = arguments[0];
-                    sendM3u8(typeof url === 'string' ? url : (url && url.url));
-                    return originalFetch.apply(this, arguments);
-                  };
-                  var originalOpen = XMLHttpRequest.prototype.open;
-                  XMLHttpRequest.prototype.open = function(method, url) {
-                    sendM3u8(url);
-                    return originalOpen.apply(this, arguments);
-                  };
-                  var scanTries = 0;
-                  var scanTimer = setInterval(function() {
-                    scanTries++;
-                    var vids = document.querySelectorAll('video');
-                    for (var i = 0; i < vids.length; i++) {
-                      var s = vids[i].currentSrc || vids[i].src || '';
-                      if (s && s.indexOf('.m3u8') !== -1) sendM3u8(s);
-                    }
-                    if (window.__m3u8Sent || scanTries > 25) clearInterval(scanTimer);
-                  }, 400);
-                })();
-                true;
-              `}
+                injectedJavaScriptBeforeContentLoaded={streamUrl.discovering ? strmcxDiscoveryScript : undefined}
+                injectedJavaScript={streamUrl.discovering ? strmcxDiscoveryScript : undefined}
                 onMessage={(e) => {
                   try {
+                    if (streamUrl !== streamUrlRef.current) return;
                     const msg = JSON.parse(e.nativeEvent.data);
-                    if (msg.type === 'm3u8_found' && streamUrl?.uri) {
-                      const proxyOrigin = localProxyOriginRef.current;
-                      const finalM3u8 = proxyOrigin
-                        ? buildLocalProxyUrl(proxyOrigin, msg.url, streamUrl.uri)
-                        : msg.url;
-                      const nextBase = proxyOrigin ? `${proxyOrigin}/` : streamUrl.uri;
-                      const resumeTime = isProgressCompleted(
-                        progressRef.current.time,
-                        progressRef.current.duration
-                      )
-                        ? 0
-                        : progressRef.current.time;
-                      const nextStream = {
-                        html: buildPlayerHTML(
-                          finalM3u8,
-                          streamUrl.uri,
-                          chosenTracksRef.current,
-                          playbackSpeedRef.current,
-                          resumeTime,
-                          subtitlesEnabledRef.current,
-                          introData,
-                          outroData,
-                          isPlayingRef.current || settings.autoplay,
-                          subStyleRef.current,
-                          audioBoost
-                        ),
-                        baseUrl: nextBase,
+                    const pending = streamUrl.discovering;
+                    if (pending) {
+                      if (msg.type !== 'strmcx_source' || !e.nativeEvent.url.startsWith('https://strm.cx/stream/')) return;
+                      const source = resolveStrmcxSource(pending.chosen, msg.payload,
+                        (url, ref) => buildLocalProxyUrl(localProxyOriginRef.current, url, ref));
+                      if (!source) return handleStreamFailover('Missing HLS source');
+                      const watchData = {
+                        ...pending.watchData,
+                        sources: pending.watchData.sources.map(s => s === pending.chosen ? source : s),
                       };
-                      streamUrlRef.current = nextStream;
-                      setStreamUrl(nextStream);
+                      const resolved = buildResolvedPayload(watchData, source, pending.userPrefType);
+                      if (!resolved) return handleStreamFailover('Missing HLS source');
+                      applyResolvedStream(resolved, usedPrefetchRef.current, streamUrl.autoplay);
+                    } else if (msg.type === 'manifestCaptions') {
+                      const { labels, active } = msg.payload;
+                      setAvailableSubtitles(labels.map((label: string) => ({ label })));
+                      setSelectedSubtitleLabel(active);
+                      selectedSubtitleRef.current = active;
                     } else if (msg.type === 'playbackState') {
                       const playing = Boolean(msg.payload?.playing);
                       setIsPlaying(playing);
@@ -2573,7 +2492,7 @@ loadSrc(src);
                       showControls();
                     } else if (msg.type === 'timeUpdate' && msg.payload) {
                       const t = msg.payload.time || 0;
-                      const d = msg.payload.duration || 0;
+                      const d = msg.payload.duration || durationRef.current || 0;
                       if (t > 0 || d > 0) setIsVideoLoading((prev) => (prev ? false : prev));
                       if (
                         isControlsVisibleRef.current &&
@@ -2590,21 +2509,22 @@ loadSrc(src);
                         const nextBuf = msg.payload.buffered;
                         setBufferedTime((prev) => (Math.abs(prev - nextBuf) >= 1 ? nextBuf : prev));
                       }
-                      const nextShowSkip = Boolean(msg.payload.showSkip);
-                      const nextSkipTarget = msg.payload.skipTarget || 0;
-                      const nextSkipText = msg.payload.skipText || '';
+                      const marker = strmcxSkipMarker(t, d, introData, outroData);
+                      const nextShowSkip = Boolean(marker);
+                      const nextSkipTarget = marker?.time || 0;
+                      const nextSkipText = marker?.text || '';
                       setShowSkip((prev) => (prev === nextShowSkip ? prev : nextShowSkip));
                       setSkipTarget((prev) => (prev === nextSkipTarget ? prev : nextSkipTarget));
                       setSkipText((prev) => (prev === nextSkipText ? prev : nextSkipText));
 
                       if (
                         settings.autoSkipIntroOutro &&
-                        msg.payload.showSkip &&
-                        msg.payload.skipTarget > 0 &&
-                        lastSkippedTargetRef.current !== msg.payload.skipTarget
+                        nextShowSkip &&
+                        nextSkipTarget > 0 &&
+                        lastSkippedTargetRef.current !== nextSkipTarget
                       ) {
-                        lastSkippedTargetRef.current = msg.payload.skipTarget;
-                        postToWebView({ type: 'seek', value: msg.payload.skipTarget });
+                        lastSkippedTargetRef.current = nextSkipTarget;
+                        postToWebView({ type: 'seek', value: nextSkipTarget });
                         setShowSkip(false);
                       }
 
@@ -2631,7 +2551,7 @@ loadSrc(src);
                       if (hasEndedRef.current) return;
                       hasEndedRef.current = true;
                       const dur = msg.payload?.duration || durationRef.current || 0;
-                      saveCurrentProgress(0, dur);
+                      saveCurrentProgress(0, dur, true);
                       if (settings.autoplayNext && epNumRef.current + 1 <= totalEpsRef.current) {
                         changeEpisode(epNumRef.current + 1, { fromEnded: true });
                       }
@@ -2667,10 +2587,6 @@ loadSrc(src);
                         });
                       }
                       setQualityLevels([{ height: 'Auto', index: -1 }, ...filtered]);
-                    } else if (msg.type === 'embed_ok' && streamUrlRef.current?.uri) {
-                      setIsVideoLoading(false);
-                    } else if (msg.type === 'embed_http_error') {
-                      handleStreamFailover(String(msg.reason || '503 Cloudflare Error'));
                     } else if (msg.type === 'error') {
                       const code = msg?.payload?.statusCode;
                       handleStreamFailover(code ? `HTTP ${code}` : 'Stream error');
@@ -2692,7 +2608,7 @@ loadSrc(src);
                   logoUri={session.animeLogoUrl}
                   title={displayTitle}
                   accentColor={effectiveAccent}
-                  showBackdrop={isStreamLoading || (isVideoLoading && !streamUrl?.uri && !isPlaying)}
+                  showBackdrop={isStreamLoading || Boolean(streamUrl?.discovering) || (isVideoLoading && !isPlaying)}
                 />
               )}
 
@@ -2816,7 +2732,7 @@ loadSrc(src);
               )}
 
               {/* Controls Overlay (Hidden while initial loading logo is active so progress bar never overlaps logo) */}
-              {!isLocked && !showLogoLoader && (
+              {!isLocked && !showLogoLoader && !streamError && (
                 <Animated.View
                   style={[StyleSheet.absoluteFillObject, controlsAnimStyle]}
                   pointerEvents={isControlsVisible ? 'box-none' : 'none'}
@@ -2914,9 +2830,9 @@ loadSrc(src);
                   ) : !streamError ? (
                     <View style={styles.centerRow} pointerEvents="box-none">
                       <TouchableOpacity
-                        disabled={episodeNumber <= 1}
+                        disabled={!hasPrevious}
                         onPress={() => changeEpisode(episodeNumber - 1)}
-                        style={[styles.skipCircle, { opacity: episodeNumber <= 1 ? 0.35 : 1 }]}
+                        style={[styles.skipCircle, { opacity: !hasPrevious ? 0.35 : 1 }]}
                       >
                         <FrostedBackdrop intensity={32} tintOpacity={0.42} />
                         <Ionicons name="play-skip-back" size={20} color="#fff" />
@@ -2933,11 +2849,11 @@ loadSrc(src);
                       </TouchableOpacity>
 
                       <TouchableOpacity
-                        disabled={episodeNumber >= totalEpisodes}
+                        disabled={!hasNext}
                         onPress={() => changeEpisode(episodeNumber + 1)}
                         style={[
                           styles.skipCircle,
-                          { opacity: episodeNumber >= totalEpisodes ? 0.35 : 1 },
+                          { opacity: !hasNext ? 0.35 : 1 },
                         ]}
                       >
                         <FrostedBackdrop intensity={32} tintOpacity={0.42} />
@@ -3143,13 +3059,16 @@ loadSrc(src);
         </Animated.View>
       </View>
 
-      {/* Transparent Floating Mobile Header over scrolling Watch stream */}
+      {/* Cover the status bar and the entire band above a stationary player. */}
       {showNativeWatchHeader && (
         <View
           pointerEvents="box-none"
           style={{
             position: 'absolute',
-            top: Math.round(safeTop + 8),
+            top: 0,
+            height: pinnedTopFloor,
+            paddingTop: Math.round(safeTop),
+            backgroundColor: layoutSlot.pinned || isLocked ? '#080808' : 'transparent',
             left: 0,
             right: 0,
             paddingHorizontal: headerGutter,
@@ -3253,7 +3172,9 @@ loadSrc(src);
                   </Text>
                 </View>
               ) : (
-                <Ionicons name="person-circle-outline" size={22} color="#f5f5f7" />
+                <Svg width={26} height={26} viewBox={kaizokuViewBox}>
+                  <Path d={kaizokuPath} fillRule="evenodd" fill="#f5f5f7" />
+                </Svg>
               )}
             </TouchableOpacity>
           </View>

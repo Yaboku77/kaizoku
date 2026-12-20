@@ -38,7 +38,7 @@ export async function getGlobalNotification() {
  * Save / update a history entry for the current user.
  * Uses animeId as the document ID so each anime only has one entry.
  */
-export async function saveHistoryToCloud(uid, { animeId, animeTitle, coverImage, episodeIndex, episodeTitle, totalEpisodes, progress = 0, duration = 0 }) {
+export async function saveHistoryToCloud(uid, { animeId, animeTitle, coverImage, episodeIndex, episodeTitle, totalEpisodes, progress = 0, duration = 0, audio = null, episodeImage = null }) {
   if (!uid) return;
   try {
     const ref = doc(db, 'users', uid, 'history', String(animeId));
@@ -51,6 +51,8 @@ export async function saveHistoryToCloud(uid, { animeId, animeTitle, coverImage,
       totalEpisodes: totalEpisodes || 0,
       progress,
       duration,
+      ...(audio && { audio }),
+      ...(episodeImage && { episodeImage }),
       savedAt: serverTimestamp(),
     }, { merge: true });
   } catch (e) {
@@ -79,12 +81,12 @@ export async function updateProgressInCloud(uid, animeId, episodeIndex, progress
 /**
  * Fetch all history entries for the user, sorted by savedAt desc.
  */
-export async function getHistoryFromCloud(uid) {
+export async function getHistoryFromCloud(uid, throwOnError = false) {
   if (!uid) return [];
   try {
     const snap = await getDocs(collection(db, 'users', uid, 'history'));
     const items = [];
-    snap.forEach(d => items.push(d.data()));
+    snap.forEach(d => items.push({ ...d.data(), animeId: d.data().animeId || d.id }));
     // Sort newest first (savedAt may be a Firestore timestamp object)
     items.sort((a, b) => {
       const aTime = a.savedAt?.seconds ?? 0;
@@ -93,6 +95,7 @@ export async function getHistoryFromCloud(uid) {
     });
     return items;
   } catch (e) {
+    if (throwOnError) throw e;
     console.log('[Firestore] getHistoryFromCloud error:', e?.message);
     return [];
   }
@@ -127,7 +130,7 @@ export async function clearHistoryFromCloud(uid) {
 
 // ─── WATCHLIST ────────────────────────────────────────────────────────────────
 
-export async function saveListToCloud(uid, { animeId, animeTitle, coverImage, status, format, year, score }) {
+export async function saveListToCloud(uid, { animeId, animeTitle, coverImage, status, format, year, score, progress = undefined, userScore = undefined, favorite = undefined, notes = undefined }) {
   if (!uid) return;
   try {
     const ref = doc(db, 'users', uid, 'list', String(animeId));
@@ -138,7 +141,11 @@ export async function saveListToCloud(uid, { animeId, animeTitle, coverImage, st
       status: status || 'Planning',
       format: format || 'TV',
       year: year || null,
-      score: score || null,
+      score: score ?? null,
+      ...(progress !== undefined && { progress }),
+      ...(userScore !== undefined && { userScore }),
+      ...(favorite !== undefined && { favorite }),
+      ...(notes !== undefined && { notes }),
       savedAt: serverTimestamp(),
     }, { merge: true });
   } catch (e) {
@@ -146,15 +153,16 @@ export async function saveListToCloud(uid, { animeId, animeTitle, coverImage, st
   }
 }
 
-export async function getListFromCloud(uid) {
+export async function getListFromCloud(uid, throwOnError = false) {
   if (!uid) return [];
   try {
     const snap = await getDocs(collection(db, 'users', uid, 'list'));
     const items = [];
-    snap.forEach(d => items.push(d.data()));
+    snap.forEach(d => items.push({ ...d.data(), animeId: d.data().animeId || d.id }));
     items.sort((a, b) => (b.savedAt?.seconds ?? 0) - (a.savedAt?.seconds ?? 0));
     return items;
   } catch (e) {
+    if (throwOnError) throw e;
     console.log('[Firestore] getListFromCloud error:', e?.message);
     return [];
   }
@@ -188,7 +196,7 @@ export async function saveSettingsToCloud(uid, prefs) {
  * Load prefs from Firestore for the user.
  * Returns null if no settings doc exists yet.
  */
-export async function getSettingsFromCloud(uid) {
+export async function getSettingsFromCloud(uid, throwOnError = false) {
   if (!uid) return null;
   try {
     const ref = doc(db, 'users', uid, 'settings', 'prefs');
@@ -199,6 +207,7 @@ export async function getSettingsFromCloud(uid) {
     }
     return null;
   } catch (e) {
+    if (throwOnError) throw e;
     console.log('[Firestore] getSettingsFromCloud error:', e?.message);
     return null;
   }
@@ -222,8 +231,14 @@ export async function getReactionState(animeId, uid = null) {
 
     let userReaction = null;
     if (uid) {
-      const rxSnap = await getDoc(doc(db, 'anime', String(animeId), 'reactions', uid));
-      if (rxSnap.exists()) userReaction = rxSnap.data().reaction;
+      try {
+        const rxSnap = await getDoc(doc(db, 'anime', String(animeId), 'reactions', uid));
+        if (rxSnap.exists()) userReaction = rxSnap.data().reaction;
+      } catch (error) {
+        // Public counts can still be available when the personal reaction is private.
+        const code = String(error?.code || '').toLowerCase();
+        if (code !== 'permission-denied' && code !== 'firestore/permission-denied') throw error;
+      }
     }
 
     return { ...counts, userReaction };
